@@ -1,0 +1,44 @@
+[
+  {
+    "id": "seed-proj-1",
+    "tender_id": null,
+    "tender_title": "Hiring of Agency for Achieving Climate Action Targets (CSJMU Kanpur)",
+    "organisation": "CSJMU Kanpur",
+    "state": "Uttar Pradesh",
+    "portal": "Official Tender",
+    "value_lakhs": 5.0,
+    "status": "Awarded",
+    "l1_winner": "EHM Consultancy Private Limited",
+    "award_date": "2026-12-21",
+    "created_at": "2026-12-21T16:13:27.557474+05:30",
+    "source": "profile_seed"
+  },
+  {
+    "id": "seed-proj-2",
+    "tender_id": null,
+    "tender_title": "Centralized Smart Water Management System (Higher Education Dept. UP)",
+    "organisation": "Higher Education Dept. UP",
+    "state": "Uttar Pradesh",
+    "portal": "Official Tender",
+    "value_lakhs": 0.0,
+    "status": "Awarded",
+    "l1_winner": "EHM Consultancy Private Limited",
+    "award_date": "2026-12-21",
+    "created_at": "2026-12-21T16:13:27.557474+05:30",
+    "source": "profile_seed"
+  },
+  {
+    "id": "seed-proj-3",
+    "tender_id": null,
+    "tender_title": "Ground Gravity Magnetic Surveys along with DGPS (Geological Survey of India)",
+    "organisation": "Geological Survey of India",
+    "state": "Central / Pan-India",
+    "portal": "Official Tender",
+    "value_lakhs": 0.0,
+    "status": "Awarded",
+    "l1_winner": "EHM Consultancy Private Limited",
+    "award_date": "2026-12-21",
+    "created_at": "2026-12-21T16:13:27.557474+05:30",
+    "source": "profile_seed"
+  }
+]

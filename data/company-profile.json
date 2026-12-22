@@ -1,0 +1,140 @@
+{
+  "active_profile_id": "ehm-consultancy-pvt-ltd",
+  "profiles": [
+    {
+      "id": "ehm-consultancy-pvt-ltd",
+      "companyName": "EHM Consultancy Private Limited",
+      "headquarters": "Kanpur, Uttar Pradesh",
+      "entity_type": "Private Limited",
+      "profile_version": 2,
+      "years_in_operation": 8,
+      "avg_annual_turnover_lakhs": 250.0,
+      "msme_udyam": true,
+      "dpiit_startup": true,
+      "must_file_threshold": 80,
+      "may_file_threshold": 60,
+      "verticals_and_keywords": {
+        "verticals": [
+          "Sustainability & ESG",
+          "Water & Environmental Management",
+          "Climate Risk & AI/GIS",
+          "Geophysical & Hydrogeological Survey",
+          "Urban Planning & Infrastructure",
+          "Training & Capacity Building"
+        ],
+        "keywords": [
+          "Sewage Treatment Plant",
+          "Biodiversity",
+          "Biodiversity Assessment",
+          "Waterbody Rejuvenation",
+          "Waterbody Restoration",
+          "GIS",
+          "Geophysical Assessment",
+          "Solar Plant",
+          "Sustainability",
+          "Climate Action",
+          "Smart Water Management",
+          "Hydrogeology",
+          "Ground Gravity Magnetic Survey",
+          "DGPS",
+          "Environmental Impact Assessment",
+          "Watershed",
+          "ESG"
+        ]
+      },
+      "completed_projects": [
+        {
+          "title": "Hiring of Agency for Achieving Climate Action Targets (CSJMU Kanpur)",
+          "domain": "Sustainability & ESG",
+          "value_lakhs": 5.0
+        },
+        {
+          "title": "Centralized Smart Water Management System (Higher Education Dept. UP)",
+          "domain": "Water & Environmental Management",
+          "value_lakhs": 0.0
+        },
+        {
+          "title": "Ground Gravity Magnetic Surveys along with DGPS (Geological Survey of India)",
+          "domain": "Geophysical & Hydrogeological Survey",
+          "value_lakhs": 0.0
+        }
+      ],
+      "certifications": [
+        "PAN",
+        "GSTIN",
+        "ISO 9001",
+        "ISO 14001",
+        "ISO 27001"
+      ],
+      "key_experts": [
+        "Environmental Engineer",
+        "GIS & Remote Sensing Analyst",
+        "Hydrogeologist",
+        "ESG Auditor",
+        "Urban Planner",
+        "Data Scientist"
+      ],
+      "preferred_locations": [
+        "Pan-India",
+        "Uttar Pradesh",
+        "Central Ministries"
+      ],
+      "ticket_size_range": {
+        "min_lakhs": 5.0,
+        "max_lakhs": 500.0,
+        "max_emd_lakhs": 15.0
+      },
+      "jv_consortium_open": true,
+      "jv_consortium_notes": "Open to Joint Venture / Consortium partnerships on multi-disciplinary or high-value tenders.",
+      "industries": [
+        "environment",
+        "climate",
+        "water",
+        "urban",
+        "agriculture",
+        "disaster management"
+      ],
+      "productCategories": [
+        "GIS",
+        "software",
+        "monitoring",
+        "analytical"
+      ],
+      "services": [
+        "consultancy",
+        "impact assessment",
+        "study",
+        "DPR",
+        "EIA",
+        "survey",
+        "mobility plan"
+      ],
+      "preferredStates": [],
+      "minContractSize": 500000.0,
+      "maxContractSize": 50000000.0,
+      "turnover": 25000000.0,
+      "yearsInBusiness": 8,
+      "msme": true,
+      "startup": true,
+      "pastProjectKeywords": [
+        "Sewage Treatment Plant",
+        "Biodiversity",
+        "Biodiversity Assessment",
+        "Waterbody Rejuvenation",
+        "Waterbody Restoration",
+        "GIS",
+        "Geophysical Assessment",
+        "Solar Plant",
+        "Sustainability",
+        "Climate Action",
+        "Smart Water Management",
+        "Hydrogeology",
+        "Ground Gravity Magnetic Survey",
+        "DGPS",
+        "Environmental Impact Assessment",
+        "Watershed",
+        "ESG"
+      ]
+    }
+  ]
+}

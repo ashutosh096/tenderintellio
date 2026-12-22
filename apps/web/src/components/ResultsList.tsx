@@ -1,0 +1,451 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useData } from "../App";
+import {
+  classifyMarketCategory,
+  filtersFromSearchParams,
+  filtersToSearchParams,
+  MARKET_CATEGORIES,
+  sortDocs,
+  valueFilterActive,
+  type Filters,
+} from "../lib/filters";
+import { parseQuery, stateKey } from "../lib/nlq";
+import { mergeParsed, runQuery } from "../lib/query";
+import { isRecentlyDiscovered, isTenderClosed } from "../lib/format";
+import ExportModal from "./ExportModal";
+import FilterBar from "./FilterBar";
+import { DiscoverRowCard, TenderCard } from "./TenderViews";
+import { EmptyState, SkeletonRows } from "./Badges";
+import { updateWorkspace, useSyncPrefs, useWorkspace } from "../lib/store";
+import { exportTendersFile, type ExportTenderInput } from "../lib/excelExport";
+import { ACTIVE_PORTALS } from "../pages/SourcesPage";
+import type { TenderDoc } from "../lib/types";
+
+const PAGE = 100;
+
+export type ResultsMode = "all" | "new" | "closing" | "changed";
+
+export interface DiscoverSummaryStats {
+  activeTotal: number;
+  newTodayCount: number;
+  portalsCount: number;
+}
+
+export function computeDiscoverSummary(docs: TenderDoc[], nowMs = Date.now()): DiscoverSummaryStats {
+  let activeTotal = 0;
+  let newTodayCount = 0;
+  for (const d of docs) {
+    if (isTenderClosed(d.status, d.closing_at, nowMs)) continue;
+    activeTotal++;
+    if (isRecentlyDiscovered(d.first_seen_at, nowMs)) newTodayCount++;
+  }
+  return {
+    activeTotal,
+    newTodayCount,
+    portalsCount: ACTIVE_PORTALS.length,
+  };
+}
+
+export function DiscoverStatPills({
+  stats,
+  newTodayActive,
+  onClearNewToday,
+  onToggleNewToday,
+}: {
+  stats: DiscoverSummaryStats;
+  newTodayActive: boolean;
+  onClearNewToday: () => void;
+  onToggleNewToday: () => void;
+}) {
+  return (
+    <div className="space-y-2.5" data-testid="discover-header-summary">
+      <p className="text-sm text-ink-500">
+        {stats.activeTotal.toLocaleString("en-IN")} live opportunities across {stats.portalsCount} official portals
+      </p>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={onClearNewToday}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition ${
+            !newTodayActive
+              ? "border-slate-300 bg-slate-100 text-slate-800"
+              : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+          }`}
+        >
+          <span>{stats.activeTotal.toLocaleString("en-IN")} Active Tenders</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleNewToday}
+          aria-pressed={newTodayActive}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition ${
+            newTodayActive
+              ? "border-blue-600 bg-blue-600 text-white"
+              : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+          }`}
+        >
+          <span>{stats.newTodayCount.toLocaleString("en-IN")} New Today</span>
+        </button>
+
+        <Link
+          to="/sources"
+          className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-700 transition hover:bg-emerald-100"
+        >
+          <span>{stats.portalsCount} Portals Connected</span>
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
+  const [sp] = useSearchParams();
+  const navigate = useNavigate();
+  const { docs, index, byId, loading, error } = useData();
+  const ws = useWorkspace();
+  const syncPrefs = useSyncPrefs();
+  const [limit, setLimit] = useState(PAGE);
+  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+  const [showExportModal, setShowExportModal] = useState(false);
+
+  const filters = useMemo(() => {
+    const f = filtersFromSearchParams(sp);
+    return mergeParsed(f, parseQuery(f.keywords ?? "")) as Filters;
+  }, [sp]);
+
+  const summaryStats = useMemo(() => computeDiscoverSummary(docs), [docs]);
+
+  // Exclude expired/closed tenders from default active feeds when autoHideExpired is enabled.
+  const scoped = useMemo(() => {
+    const nowMs = Date.now();
+    const notExpired = (d: TenderDoc) => !isTenderClosed(d.status, d.closing_at, nowMs);
+    let base = docs;
+    if (mode === "new" || filters.newToday) base = base.filter((d) => isRecentlyDiscovered(d.first_seen_at));
+    if (mode === "changed" || filters.changed) base = base.filter((d) => d.corrigenda_count > 0);
+    if (syncPrefs.autoHideExpired && !filters.status && mode !== "changed" && !filters.changed) {
+      base = base.filter(notExpired);
+    }
+    return base;
+  }, [docs, mode, filters.status, filters.newToday, filters.changed, syncPrefs.autoHideExpired]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const d of scoped) {
+      const cat = classifyMarketCategory(d);
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return counts;
+  }, [scoped]);
+
+  const effectiveSort: Filters["sort"] =
+    filters.sort ?? (filters.keywords.trim() ? "relevance" : "closing");
+
+  const effectiveFilters = useMemo(
+    () => ({
+      ...(filters.status === "all" ? { ...filters, status: undefined } : filters),
+      sort: effectiveSort,
+    }),
+    [filters, effectiveSort],
+  );
+
+  const { results, relaxed, hiddenUnknownValue, indexed } = useMemo(() => {
+    const r = runQuery(scoped, effectiveFilters, { index, byId });
+    const sorted =
+      effectiveSort === "closing" && !filters.keywords.trim()
+        ? sortDocs(r.docs, "closing")
+        : r.docs;
+    return {
+      results: sorted,
+      relaxed: r.relaxed,
+      hiddenUnknownValue: r.hiddenUnknownValue,
+      indexed: r.indexed,
+    };
+  }, [scoped, effectiveFilters, effectiveSort, filters.keywords, index, byId]);
+
+  const stateKnown = useMemo(() => {
+    const keys = new Set(docs.map((d) => stateKey(d.state)).filter(Boolean));
+    return { any: keys.size > 0, has: (s: string) => keys.has(stateKey(s)) };
+  }, [docs]);
+
+  useEffect(() => setLimit(PAGE), [results]);
+
+  const discoverExportItems: ExportTenderInput[] = useMemo(
+    () => results.map((doc) => ({ doc })),
+    [results],
+  );
+
+  if (loading) return <SkeletonRows />;
+
+  const isFresh = (doc: TenderDoc) => isRecentlyDiscovered(doc.first_seen_at);
+  const visible = results.slice(0, limit);
+
+  const toggleBookmark = (id: string) =>
+    updateWorkspace((cur) => {
+      const bookmarks = { ...cur.bookmarks };
+      if (bookmarks[id]) delete bookmarks[id];
+      else bookmarks[id] = { at: Date.now(), status: "new", notes: "" };
+      return { ...cur, bookmarks };
+    });
+
+  const applyFiltersUrl = (next: Filters) => {
+    navigate(`?${filtersToSearchParams(next).toString()}`);
+  };
+
+  const resetAll = () => {
+    navigate(filters.keywords ? `?q=${encodeURIComponent(filters.keywords)}` : "?");
+  };
+
+  const setUnknown = (include: boolean) =>
+    applyFiltersUrl({ ...filters, includeUnknownValue: include });
+
+  return (
+    <div className="space-y-4">
+      <DiscoverStatPills
+        stats={summaryStats}
+        newTodayActive={Boolean(filters.newToday)}
+        onClearNewToday={() => applyFiltersUrl({ ...filters, newToday: false })}
+        onToggleNewToday={() => applyFiltersUrl({ ...filters, newToday: !filters.newToday })}
+      />
+
+      <FilterBar filters={filters} onChange={applyFiltersUrl} onResetAll={resetAll} />
+
+      {/* Universal Procurement Category Pills */}
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label="Procurement category filters"
+        data-testid="discover-category-pills"
+      >
+        <button
+          type="button"
+          onClick={() => applyFiltersUrl({ ...filters, marketCategory: undefined, marketCategories: undefined })}
+          className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+            !filters.marketCategory
+              ? "border-slate-900 bg-slate-900 text-white"
+              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+          }`}
+        >
+          All Tenders ({scoped.length})
+        </button>
+        {MARKET_CATEGORIES.map((cat) => {
+          const count = categoryCounts.get(cat) ?? 0;
+          const active = filters.marketCategory === cat;
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() =>
+                applyFiltersUrl({
+                  ...filters,
+                  marketCategory: active ? undefined : cat,
+                  marketCategories: active ? undefined : [cat],
+                })
+              }
+              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                active
+                  ? "border-blue-600 bg-blue-600 text-white"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-blue-300"
+              }`}
+            >
+              {cat} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Toolbar Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <p className="text-sm text-ink-600" role="status" data-testid="opportunities-count">
+          <b className="text-ink-900">{results.length.toLocaleString("en-IN")}</b> active tenders found
+          {filters.keywords ? <> for “{filters.keywords}”</> : null}
+          {relaxed && (
+            <span className="ml-2 text-xs text-accent-600">
+              · closest matches
+            </span>
+          )}
+          {filters.keywords && !indexed && (
+            <span className="ml-2 text-xs text-ink-400">· loading index…</span>
+          )}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            aria-label="Sort by"
+            value={effectiveSort}
+            onChange={(e) =>
+              applyFiltersUrl({ ...filters, sort: e.target.value as Filters["sort"] })
+            }
+            className="input !py-1.5 text-xs"
+          >
+            <option value="closing">Sort by: Deadline (Earliest)</option>
+            <option value="newest">Sort by: Newest first</option>
+            <option value="value">Sort by: Value (High to Low)</option>
+            <option value="relevance">Sort by: Relevance</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setShowExportModal(true)}
+            disabled={results.length === 0}
+            data-testid="open-export-modal"
+            className="btn !py-1.5 text-xs !border-slate-300 !bg-white font-semibold !text-slate-800 hover:!bg-slate-50 disabled:opacity-50"
+          >
+            Export
+          </button>
+
+          <div className="flex overflow-hidden rounded-md border border-ink-200" role="group" aria-label="View mode">
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              aria-pressed={viewMode === "list"}
+              aria-label="List view"
+              title="Horizontal row list"
+              className={`px-2 py-1 ${viewMode === "list" ? "bg-slate-900 text-white" : "bg-white text-ink-500 hover:bg-ink-50"}`}
+            >
+              ☰
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("grid")}
+              aria-pressed={viewMode === "grid"}
+              aria-label="Grid view"
+              title="2-column card grid"
+              className={`px-2 py-1 ${viewMode === "grid" ? "bg-slate-900 text-white" : "bg-white text-ink-500 hover:bg-ink-50"}`}
+            >
+              ▣
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {valueFilterActive(filters) && (hiddenUnknownValue > 0 || filters.includeUnknownValue) && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-testid="unknown-value-note">
+          {filters.includeUnknownValue ? (
+            <>
+              Including tenders whose value is not disclosed (unknown, not zero).{" "}
+              <button type="button" className="font-medium underline" onClick={() => setUnknown(false)}>
+                Hide them
+              </button>
+            </>
+          ) : (
+            <>
+              {hiddenUnknownValue} {hiddenUnknownValue === 1 ? "tender" : "tenders"} hidden: value not disclosed.{" "}
+              <button type="button" className="font-medium underline" onClick={() => setUnknown(true)}>
+                Include them
+              </button>
+            </>
+          )}
+        </p>
+      )}
+
+      {results.length === 0 ? (
+        <NoResults
+          error={error}
+          datasetEmpty={docs.length === 0}
+          scopedEmpty={scoped.length === 0}
+          mode={mode}
+          state={filters.state}
+          stateKnown={filters.state ? stateKnown.has(filters.state) : true}
+          anyState={stateKnown.any}
+        />
+      ) : viewMode === "list" ? (
+        <div className="space-y-3" data-testid="discover-row-list">
+          {visible.map((doc) => (
+            <DiscoverRowCard
+              key={doc.id}
+              doc={doc}
+              isNew={isFresh(doc)}
+              bookmarked={Boolean(ws.bookmarks[doc.id])}
+              onToggleBookmark={() => toggleBookmark(doc.id)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 [&>*]:min-w-0" data-testid="discover-card-grid">
+          {visible.map((doc) => (
+            <TenderCard
+              key={doc.id}
+              doc={doc}
+              variant="discover"
+              isNew={isFresh(doc)}
+              bookmarked={Boolean(ws.bookmarks[doc.id])}
+              onToggleBookmark={() => toggleBookmark(doc.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      {results.length > visible.length && (
+        <div className="pt-2 text-center">
+          <p className="text-xs text-ink-400">
+            Showing {visible.length} of {results.length}. Refine filters to narrow down.
+          </p>
+          <button type="button" className="btn mt-2" onClick={() => setLimit((n) => n + PAGE)}>
+            Show more
+          </button>
+        </div>
+      )}
+
+      <ExportModal
+        open={showExportModal}
+        items={discoverExportItems}
+        sourceView="discover"
+        onClose={() => setShowExportModal(false)}
+        onExport={async ({ format, count }) => {
+          await exportTendersFile({
+            items: discoverExportItems,
+            format,
+            count,
+            includeFit: false,
+            sourceView: "discover",
+          });
+        }}
+      />
+    </div>
+  );
+}
+
+function NoResults({
+  error,
+  datasetEmpty,
+  scopedEmpty,
+  mode,
+  state,
+  stateKnown,
+  anyState,
+}: {
+  error: string | null;
+  datasetEmpty: boolean;
+  scopedEmpty: boolean;
+  mode: ResultsMode;
+  state?: string;
+  stateKnown: boolean;
+  anyState: boolean;
+}) {
+  if (error) return <EmptyState title="Tender data could not be loaded" hint={error} />;
+  if (datasetEmpty) return <EmptyState title="No tender dataset published yet" hint="The daily ingestion has not produced data for this site yet." />;
+  if (state && state !== "Central / Pan-India" && !stateKnown) {
+    return (
+      <EmptyState
+        title={`No tenders from ${state} in this dataset`}
+        hint={
+          anyState
+            ? `None of the tenders collected so far are tagged to ${state}. Coverage depends on which portals are connected — see Sources.`
+            : `State information is not available in the current dataset, so state filters cannot match anything yet.`
+        }
+      />
+    );
+  }
+  if (mode === "changed" && scopedEmpty)
+    return <EmptyState title="No corrigenda detected" hint="No tender in the dataset has a recorded corrigendum or revision yet." />;
+  if (mode === "new" && scopedEmpty)
+    return <EmptyState title="Nothing new in the last 48 hours" hint="No tender was first discovered recently. Check Sources for portal status." />;
+  return (
+    <EmptyState
+      title="No tenders match these filters"
+      hint="Try widening the value range or deadline window. Coverage depends on connected sources."
+    />
+  );
+}

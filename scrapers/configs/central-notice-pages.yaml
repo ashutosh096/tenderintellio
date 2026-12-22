@@ -1,0 +1,90 @@
+# Central and open state portals using server-rendered notice pages.
+#
+# Verified 2026-12-18 with scrapers.core.http.HttpClient (project UA, robots.txt
+# enforced, >=4s delay).
+# - niua_tenders:  https://niua.in/tenders -> 200 OK (Drupal tender cards)
+# - usdma_tenders: https://usdma.uk.gov.in/tenders-notices/ -> 200 OK (table.data-table-1)
+# - asdma_tenders: https://asdma.assam.gov.in/document/tenders-0 -> 200 OK (div.documents)
+# - nhai_tenders:  https://nhai.gov.in/nhai/node -> 200 OK (Drupal Views project/tender nodes)
+# - osdma_tenders: https://www.osdma.org/all-tenders/ -> 200 OK (div.bn-news list)
+# - nhpc_tenders:  https://www.nhpcindia.com/welcome/tender -> 200 OK (#nav-active-tender cards)
+#
+# Excluded (not bypassed):
+# - beeindia.gov.in/show_tenders.php?...  -> robots.txt HTTP 403 (RobotsDisallowedError)
+# - niti.gov.in/archive-tender            -> robots.txt HTTP 403 (RobotsDisallowedError)
+# - ndma.gov.in/en/tender-archive         -> RobotsDisallowedError
+# - cgwb.gov.in/en/tenders                -> RobotsDisallowedError
+# - gidm.gujarat.gov.in/en/tender-list    -> RobotsDisallowedError
+# - (www.)ndrf.gov.in/en/upcoming-tenders -> SSL CERTIFICATE_VERIFY_FAILED (hostname mismatch)
+# - udma.wb.gov.in/tender                 -> SSL UNSAFE_LEGACY_RENEGOTIATION_DISABLED
+# - ksndmc.org/en/Notice/Tender           -> DNS getaddrinfo failed
+# - mpsdma.mponline.gov.in                -> DNS getaddrinfo failed
+# - rcueslucknow.org/Tender.aspx          -> 200 OK, but Tenders Detail table is empty (&nbsp;)
+
+sources:
+  - id: niua_tenders
+    family: notice_pages
+    parser: niua
+    name: NIUA Tenders (National Institute of Urban Affairs)
+    base_url: https://niua.in/tenders
+    region: Central Government
+    state: Delhi
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0
+    max_pages: 1
+
+  - id: usdma_tenders
+    family: notice_pages
+    parser: usdma
+    name: Uttarakhand SDMA Tenders & Notices
+    base_url: https://usdma.uk.gov.in/tenders-notices/
+    region: Uttarakhand
+    state: Uttarakhand
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: asdma_tenders
+    family: notice_pages
+    parser: asdma
+    name: Assam SDMA Tenders
+    base_url: https://asdma.assam.gov.in/document/tenders-0
+    region: Assam
+    state: Assam
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: nhai_tenders
+    family: notice_pages
+    parser: nhai
+    name: NHAI Project & Tender Notices
+    base_url: https://nhai.gov.in/nhai/node
+    region: Central Government
+    state: null
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: osdma_tenders
+    family: notice_pages
+    parser: osdma
+    name: Odisha SDMA All Tenders
+    base_url: https://www.osdma.org/all-tenders/
+    region: Odisha
+    state: Odisha
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: nhpc_tenders
+    family: notice_pages
+    parser: nhpc
+    name: NHPC Active Tenders
+    base_url: https://www.nhpcindia.com/welcome/tender
+    region: Central Government
+    state: null
+    status: EXPERIMENTAL
+    enabled: true
+    crawl_delay: 4.0

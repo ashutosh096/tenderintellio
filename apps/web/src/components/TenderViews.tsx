@@ -1,0 +1,264 @@
+import { Link } from "react-router-dom";
+import { cleanTenderTitle, daysRemaining, formatINRCompact, formatDate, formatAuthority, formatTimeRemaining, isTenderClosed } from "../lib/format";
+import { classifyMarketCategory } from "../lib/filters";
+import type { RecommendationTier, TenderDoc } from "../lib/types";
+import { DeadlineBadge, SourceBadge, StatusBadge } from "./Badges";
+
+interface RowProps {
+  doc: TenderDoc;
+  isNew: boolean;
+  bookmarked: boolean;
+  selected: boolean;
+  match?: { score: number; reasons: string[]; tier?: RecommendationTier };
+  onToggleBookmark: () => void;
+  onToggleCompare: () => void;
+}
+
+export function TenderRow({ doc, isNew, bookmarked, selected, match, onToggleBookmark, onToggleCompare }: RowProps) {
+  return (
+    <tr className="border-b border-ink-100 text-sm hover:bg-accent-50/40">
+      <td className="px-3 py-2.5">
+        <input
+          type="checkbox"
+          className="h-4 w-4 rounded border-ink-300 text-accent-600 focus:ring-accent-500"
+          checked={selected}
+          onChange={onToggleCompare}
+          aria-label={`Select ${doc.title ?? "tender"} for comparison`}
+        />
+      </td>
+      <td className="max-w-md px-3 py-2.5">
+        <Link to={`/tender/${doc.id}`} className="group block">
+          <div className="flex items-start gap-1.5">
+            {isNew && (
+              <span className="mt-0.5 shrink-0 rounded bg-accent-100 px-1 py-px text-[9px] font-bold uppercase tracking-wider text-accent-700">
+                New
+              </span>
+            )}
+            <span className="line-clamp-1 font-medium text-ink-900 group-hover:text-accent-700" title={cleanTenderTitle(doc.title, "")}>
+              {cleanTenderTitle(doc.title, "Untitled tender")}
+            </span>
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-500">
+            {doc.tender_number && <span className="font-mono">{doc.tender_number}</span>}
+            {doc.ref && !doc.tender_number && <span className="font-mono">{doc.ref}</span>}
+            <span className="truncate max-w-[16rem]" title={formatAuthority(doc.authority)}>{formatAuthority(doc.authority)}</span>
+          </div>
+        </Link>
+      </td>
+      <td className="hidden whitespace-nowrap px-3 py-2.5 text-xs text-ink-600 md:table-cell">{doc.state ?? "—"}</td>
+      <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-ink-800">
+        {doc.value == null ? <span title="Value not disclosed" className="text-ink-400">—</span> : formatINRCompact(doc.value)}
+      </td>
+      <td className="whitespace-nowrap px-3 py-2.5 text-xs text-ink-600">
+        <div>{formatDate(doc.closing_at)}</div>
+        <DeadlineBadge closingAt={doc.closing_at} />
+      </td>
+      <td className="hidden px-3 py-2.5 lg:table-cell">
+        {match ? (
+          match.tier === "MUST_FILE" ? (
+            <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+              Must File · {match.score}%
+            </span>
+          ) : match.tier === "MAY_FILE" ? (
+            <span className="whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
+              May File · {match.score}%
+            </span>
+          ) : (
+            <span className="text-sm font-semibold text-ink-700">{match.score > 0 ? `${match.score}%` : "—"}</span>
+          )
+        ) : null}
+      </td>
+      <td className="hidden px-3 py-2.5 md:table-cell"><StatusBadge status={doc.status} closingAt={doc.closing_at} /></td>
+      <td className="hidden whitespace-nowrap px-3 py-2.5 xl:table-cell"><SourceBadge source={doc.source} /></td>
+      <td className="px-2 py-2.5 text-right">
+        <button
+          onClick={onToggleBookmark}
+          aria-label={bookmarked ? "Remove bookmark" : "Bookmark"}
+          className={`rounded p-1.5 hover:bg-ink-100 ${bookmarked ? "text-amber-500" : "text-ink-300"}`}
+        >
+          {bookmarked ? "★" : "☆"}
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+export function TenderCard({
+  doc,
+  isNew,
+  bookmarked,
+  match,
+  variant = "default",
+  onToggleBookmark,
+}: Omit<RowProps, "onToggleCompare" | "selected"> & { variant?: "discover" | "default" }) {
+  const locationText = [...new Set([doc.city, doc.state])].filter(Boolean).join(", ") || "Pan-India / Central";
+  const authorityText = formatAuthority(doc.authority);
+  const closed = isTenderClosed(doc.status, doc.closing_at);
+  const daysLeft = daysRemaining(doc.closing_at);
+  const countdownText = formatTimeRemaining(doc.closing_at);
+  const deadlineTone = closed || daysLeft === 0
+    ? "border-rose-200 bg-rose-50 text-rose-700"
+    : daysLeft === 1
+      ? "border-amber-200 bg-amber-50 text-amber-800"
+      : daysLeft != null && daysLeft <= 3
+        ? "border-rose-200 bg-rose-50 text-rose-700"
+        : "border-slate-200 bg-slate-50 text-slate-600";
+
+  const hideScores = variant === "discover";
+
+  return (
+    <article
+      data-testid="discover-tender-card"
+      className="flex min-w-0 flex-col justify-between rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs transition hover:border-blue-300"
+    >
+      <div>
+        <div className="flex min-w-0 items-start justify-between gap-2.5">
+          <Link to={`/tender/${doc.id}`} className="group min-w-0 flex-1">
+            <h3 className="flex items-start gap-1.5 text-sm font-semibold leading-snug text-slate-900 group-hover:text-blue-700">
+              {isNew && <NewTag />}
+              <span className="line-clamp-2">{cleanTenderTitle(doc.title, "Untitled tender")}</span>
+            </h3>
+            {doc.tender_number && (
+              <div className="mt-0.5 font-mono text-[11px] text-slate-400">{doc.tender_number}</div>
+            )}
+            <p className="mt-1 truncate text-xs text-slate-500" title={authorityText}>
+              {authorityText || "Issuing authority not listed"}
+            </p>
+          </Link>
+          <button
+            type="button"
+            onClick={onToggleBookmark}
+            aria-label={bookmarked ? "Remove star" : "Star tender"}
+            className={`shrink-0 rounded-md border px-1.5 py-1 text-base leading-none transition-colors hover:bg-amber-50 ${
+              bookmarked ? "border-amber-300 bg-amber-50 text-amber-500" : "border-slate-200 bg-white text-slate-300 hover:text-amber-500"
+            }`}
+          >
+            {bookmarked ? "★" : "☆"}
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+            {locationText}
+          </span>
+          <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2 py-0.5 font-semibold tabular-nums text-slate-800">
+            {doc.value == null ? "Refer Docs" : formatINRCompact(doc.value)}
+          </span>
+          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 font-medium ${deadlineTone}`}>
+            {doc.closing_at ? `${formatDate(doc.closing_at)} · ${countdownText}` : "Open notice"}
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
+        <div className="flex items-center gap-1.5">
+          <SourceBadge source={doc.source} />
+          <StatusBadge status={doc.status} closingAt={doc.closing_at} />
+        </div>
+        {!hideScores && match && match.score > 0 ? (
+          match.tier === "MUST_FILE" ? (
+            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+              Must File · {match.score}%
+            </span>
+          ) : match.tier === "MAY_FILE" ? (
+            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
+              May File · {match.score}%
+            </span>
+          ) : (
+            <span className="text-xs font-semibold text-ink-500">{match.score}% fit</span>
+          )
+        ) : (
+          <span className="text-[11px] font-medium text-slate-400">
+            {classifyMarketCategory(doc)}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
+
+/** Full-width horizontal market row card for Discover (zero company fit scores). */
+export function DiscoverRowCard({
+  doc,
+  isNew,
+  bookmarked,
+  onToggleBookmark,
+}: {
+  doc: TenderDoc;
+  isNew: boolean;
+  bookmarked: boolean;
+  onToggleBookmark: () => void;
+}) {
+  const tenderId = doc.tender_number || doc.id;
+  const authorityText = formatAuthority(doc.authority) || "Issuing authority not listed";
+  const locationText = [...new Set([doc.city, doc.state])].filter(Boolean).join(", ") || "Pan-India / Central";
+  const closed = isTenderClosed(doc.status, doc.closing_at);
+  const daysLeft = daysRemaining(doc.closing_at);
+  const countdownText = formatTimeRemaining(doc.closing_at);
+  const countdownTone = closed || daysLeft === 0
+    ? "border-rose-200 bg-rose-50 text-rose-700"
+    : daysLeft === 1
+      ? "border-amber-200 bg-amber-50 text-amber-800"
+      : daysLeft != null && daysLeft <= 3
+        ? "border-rose-200 bg-rose-50 text-rose-700"
+        : "border-slate-200 bg-slate-50 text-slate-600";
+
+  return (
+    <article
+      data-testid="discover-row-card"
+      className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs transition hover:border-blue-300 lg:flex-row lg:items-center lg:justify-between"
+    >
+      {/* Left block: Title, Tender ID, Issuing Authority */}
+      <div className="min-w-0 flex-1">
+        <Link to={`/tender/${doc.id}`} className="group block">
+          <div className="flex items-start gap-2">
+            {isNew && <NewTag />}
+            <h3 className="text-sm font-semibold leading-snug text-slate-900 group-hover:text-blue-700">
+              {cleanTenderTitle(doc.title, "Untitled tender")}
+            </h3>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500">
+            <span className="font-mono text-[11px] text-slate-400">{tenderId}</span>
+            <span aria-hidden>·</span>
+            <span className="truncate">{authorityText}</span>
+          </div>
+        </Link>
+      </div>
+
+      {/* Right metadata pills aligned cleanly on one row */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs lg:justify-end">
+        <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+          {locationText}
+        </span>
+        <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold tabular-nums text-slate-800">
+          {doc.value != null ? formatINRCompact(doc.value) : "Refer Docs"}
+        </span>
+        <span className={`inline-flex items-center rounded-md border px-2.5 py-1 font-medium ${countdownTone}`}>
+          {doc.closing_at ? `${formatDate(doc.closing_at)} · ${countdownText}` : "Open notice"}
+        </span>
+        <SourceBadge source={doc.source} />
+        <StatusBadge status={doc.status} closingAt={doc.closing_at} />
+        <button
+          type="button"
+          onClick={onToggleBookmark}
+          aria-label={bookmarked ? "Remove star" : "Star tender"}
+          className={`rounded-md border px-2 py-1 text-sm leading-none transition-colors hover:bg-amber-50 ${
+            bookmarked
+              ? "border-amber-300 bg-amber-50 text-amber-500"
+              : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
+          }`}
+        >
+          {bookmarked ? "★" : "☆"}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function NewTag() {
+  return (
+    <span className="mt-0.5 shrink-0 rounded bg-accent-100 px-1 py-px text-[9px] font-bold uppercase tracking-wider text-accent-700">
+      New
+    </span>
+  );
+}
