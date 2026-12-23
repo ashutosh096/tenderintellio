@@ -12,10 +12,12 @@ import {
 } from "../lib/filters";
 import { parseQuery, stateKey } from "../lib/nlq";
 import { mergeParsed, runQuery } from "../lib/query";
+import { computeDeepFitScore } from "../lib/match";
+import { matchedFieldsForDoc } from "../lib/search";
 import { isRecentlyDiscovered, isTenderClosed } from "../lib/format";
 import ExportModal from "./ExportModal";
 import FilterBar from "./FilterBar";
-import { DiscoverRowCard, TenderCard } from "./TenderViews";
+import { DiscoverRowCard, TenderCard, type SearchMatchHint } from "./TenderViews";
 import { EmptyState, SkeletonRows } from "./Badges";
 import { updateWorkspace, useSyncPrefs, useWorkspace } from "../lib/store";
 import { exportTendersFile, type ExportTenderInput } from "../lib/excelExport";
@@ -109,11 +111,49 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   const [limit, setLimit] = useState(PAGE);
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [showExportModal, setShowExportModal] = useState(false);
+  const [remoteHits, setRemoteHits] = useState<{
+    query: string;
+    items: (TenderDoc & { _search_match?: SearchMatchHint & { combined_score?: number } })[];
+    relaxed?: boolean;
+  } | null>(null);
 
   const filters = useMemo(() => {
     const f = filtersFromSearchParams(sp);
     return mergeParsed(f, parseQuery(f.keywords ?? "")) as Filters;
   }, [sp]);
+
+  const rawQuery = (sp.get("q") ?? "").trim();
+
+  useEffect(() => {
+    if (!rawQuery || typeof window === "undefined") {
+      setRemoteHits(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/tenders?q=${encodeURIComponent(rawQuery)}&limit=100`, {
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const ct = res.headers.get("content-type") ?? "";
+        if (!ct.includes("application/json")) return;
+        const payload = (await res.json()) as {
+          items?: (TenderDoc & { _search_match?: SearchMatchHint & { combined_score?: number } })[];
+          relaxed?: boolean;
+        };
+        if (!ctrl.signal.aborted && Array.isArray(payload.items)) {
+          setRemoteHits({ query: rawQuery, items: payload.items, relaxed: Boolean(payload.relaxed) });
+        }
+      } catch {
+        /* fallback cleanly to local MiniSearch index */
+      }
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [rawQuery]);
 
   const summaryStats = useMemo(() => computeDiscoverSummary(docs), [docs]);
 
@@ -140,7 +180,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   }, [scoped]);
 
   const effectiveSort: Filters["sort"] =
-    filters.sort ?? (filters.keywords.trim() ? "relevance" : "closing");
+    filters.sort ?? (filters.keywords.trim() || rawQuery ? "relevance" : "closing");
 
   const effectiveFilters = useMemo(
     () => ({
@@ -150,19 +190,71 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
     [filters, effectiveSort],
   );
 
-  const { results, relaxed, hiddenUnknownValue, indexed } = useMemo(() => {
+  const { results, relaxed, hiddenUnknownValue, indexed, searchMetaById } = useMemo(() => {
     const r = runQuery(scoped, effectiveFilters, { index, byId });
+    const metaMap = new Map<string, SearchMatchHint>();
+    const activeBackend = remoteHits && remoteHits.query === rawQuery ? remoteHits : null;
+
+    let baseDocs = r.docs;
+    let isRelaxed = r.relaxed;
+    if (activeBackend && activeBackend.items.length > 0 && rawQuery) {
+      const merged: TenderDoc[] = [];
+      const seen = new Set<string>();
+      const localAllowedIds = new Set(scoped.map((d) => d.id));
+      const noExtraStructureFilters =
+        !filters.state &&
+        !filters.source &&
+        !filters.sources?.length &&
+        !filters.marketCategory &&
+        filters.minValue == null &&
+        filters.maxValue == null;
+
+      for (const item of activeBackend.items) {
+        if (!noExtraStructureFilters && !localAllowedIds.has(item.id) && !byId.has(item.id)) continue;
+        if (syncPrefs.autoHideExpired && isTenderClosed(item.status, item.closing_at)) continue;
+        seen.add(item.id);
+        if (item._search_match) metaMap.set(item.id, item._search_match);
+        merged.push(byId.get(item.id) ?? item);
+      }
+      for (const d of r.docs) {
+        if (!seen.has(d.id)) merged.push(d);
+      }
+      baseDocs = merged;
+      isRelaxed = Boolean(activeBackend.relaxed) || r.relaxed;
+    } else if (filters.keywords.trim() && effectiveSort === "relevance") {
+      // Blend client text rank (65%) + active profile fit score (35%) when backend search isn't active
+      const prof = ws.profile;
+      const total = Math.max(1, baseDocs.length);
+      baseDocs = [...baseDocs]
+        .map((d, idx) => {
+          const textScore = ((total - idx) / total) * 100;
+          const fit = prof ? computeDeepFitScore(d, prof) : null;
+          metaMap.set(d.id, {
+            matched_fields: matchedFieldsForDoc(d, rawQuery || filters.keywords),
+            matched_keywords: fit?.matched_keywords.slice(0, 4) ?? [],
+          });
+          const blended = fit ? 0.65 * textScore + 0.35 * fit.fit_score : textScore;
+          return { d, blended };
+        })
+        .sort((a, b) => b.blended - a.blended)
+        .map((x) => x.d);
+    }
+
     const sorted =
-      effectiveSort === "closing" && !filters.keywords.trim()
-        ? sortDocs(r.docs, "closing")
-        : r.docs;
+      effectiveSort === "closing" && !filters.keywords.trim() && !rawQuery
+        ? sortDocs(baseDocs, "closing")
+        : effectiveSort !== "relevance"
+          ? sortDocs(baseDocs, effectiveSort)
+          : baseDocs;
+
     return {
       results: sorted,
-      relaxed: r.relaxed,
+      relaxed: isRelaxed,
       hiddenUnknownValue: r.hiddenUnknownValue,
-      indexed: r.indexed,
+      indexed: r.indexed || Boolean(activeBackend),
+      searchMetaById: metaMap,
     };
-  }, [scoped, effectiveFilters, effectiveSort, filters.keywords, index, byId]);
+  }, [scoped, effectiveFilters, effectiveSort, filters, rawQuery, remoteHits, index, byId, ws.profile, syncPrefs.autoHideExpired]);
 
   const stateKnown = useMemo(() => {
     const keys = new Set(docs.map((d) => stateKey(d.state)).filter(Boolean));
@@ -358,6 +450,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
               doc={doc}
               isNew={isFresh(doc)}
               bookmarked={Boolean(ws.bookmarks[doc.id])}
+              searchMatch={rawQuery ? searchMetaById.get(doc.id) : undefined}
               onToggleBookmark={() => toggleBookmark(doc.id)}
             />
           ))}
@@ -371,6 +464,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
               variant="discover"
               isNew={isFresh(doc)}
               bookmarked={Boolean(ws.bookmarks[doc.id])}
+              searchMatch={rawQuery ? searchMetaById.get(doc.id) : undefined}
               onToggleBookmark={() => toggleBookmark(doc.id)}
             />
           ))}

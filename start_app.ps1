@@ -14,9 +14,9 @@ $WebDir = Join-Path $PSScriptRoot "apps\web"
 
 $apiListening = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
 if (-not $apiListening) {
-    Write-Host "Starting OpenTender India local AI API on http://127.0.0.1:8000 ..."
+    Write-Host "Starting OpenTender India LAN API & UI on http://0.0.0.0:8000 ..."
     Start-Process -FilePath "powershell.exe" `
-        -ArgumentList "-NoExit", "-Command", "Set-Location '$PSScriptRoot'; & '$Py' cli.py serve-api --port 8000" `
+        -ArgumentList "-NoExit", "-Command", "Set-Location '$PSScriptRoot'; & '$Py' cli.py serve-api --host 0.0.0.0 --port 8000" `
         -WorkingDirectory $PSScriptRoot
 
     $apiDeadline = (Get-Date).AddSeconds(15)

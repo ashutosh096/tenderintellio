@@ -5,12 +5,15 @@ import { askTenderQuestion } from "../lib/api";
 import { useWorkspace } from "../lib/store";
 import type { TenderAIAnalysis } from "../lib/types";
 
-const SUGGESTED_QUESTIONS: readonly string[] = [
-  "Are we eligible based on EHM's profile?",
-  "Is EMD exempted for MSME?",
-  "What documents & certificates are mandatory?",
-  "Summarize scope & key deliverables",
-];
+function buildSuggestedQuestions(companyName?: string | null): readonly string[] {
+  const label = companyName?.trim() || "Company";
+  return [
+    `Are we eligible based on ${label}'s profile?`,
+    "Is EMD exempted for MSME?",
+    "What documents & certificates are mandatory?",
+    "Summarize scope & key deliverables",
+  ];
+}
 
 /** Tender Copilot drawer: grounded Q&A via local API (/api/tenders/:id/ask) with offline PDF fallback. */
 export default function AiPanel({
@@ -111,7 +114,7 @@ export default function AiPanel({
           <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto p-4">
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">Quick prompts</p>
-              {SUGGESTED_QUESTIONS.map((s) => (
+              {buildSuggestedQuestions(ws.profile?.companyName).map((s) => (
                 <button
                   key={s}
                   type="button"

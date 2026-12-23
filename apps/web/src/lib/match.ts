@@ -142,7 +142,11 @@ export function matchTender(tender: TenderDoc, profile: CompanyProfile | null): 
   }
 
   const titleScope = [cleanedTitle, tender.category, extraDesc].filter(Boolean).join(" ");
-  if (NOISE_EXCLUSION_RE.test(titleScope) && !CONSULTANCY_OVERRIDE_RE.test(scopeHaystack)) {
+  const excludedHits = uniqueTerms(profile.excluded_keywords ?? []).filter((t) => containsTerm(scopeHaystack, t));
+  if (excludedHits.length > 0) {
+    score = Math.min(39, Math.max(0, score - 45));
+    reasons.push(`Excluded keyword(s): ${excludedHits.join(", ")}`);
+  } else if (NOISE_EXCLUSION_RE.test(titleScope) && !CONSULTANCY_OVERRIDE_RE.test(scopeHaystack)) {
     score = Math.min(44, Math.max(0, score - 40));
     reasons.push("Excluded non-consultancy manpower/logistics/maintenance scope (-40 pts)");
   }
@@ -347,37 +351,122 @@ export function computeDeepFitScore(
     ...(profile.services ?? []),
   ]);
 
-  const matchedKeywords = profileTerms.filter((t) => containsTerm(haystack, t));
-  const expertHits = (profile.key_experts ?? []).filter((ex) => containsTerm(haystack, ex));
-  const titleScope = [cleanedTitle, doc.category, doc.description].filter(Boolean).join(" ");
-  const noiseExcluded =
-    NOISE_EXCLUSION_RE.test(titleScope) && !CONSULTANCY_OVERRIDE_RE.test(haystack);
-
   const enabledVerticals = vk.verticals ?? [];
+  const profileDomainText = [
+    profile.industry_sector ?? "",
+    profile.capabilities_summary ?? "",
+    ...enabledVerticals,
+    ...(profile.industries ?? []),
+    ...(profile.services ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  const isItProfile =
+    /\b(?:it\s+services|software|cloud|cyber\s*security|cybersecurity|erp|web\s+portal|mobile\s+app|e-governance|database|data\s+analytics)\b/i.test(
+      profileDomainText,
+    );
+  const STRONG_IT_CONTEXT_RE =
+    /\b(?:software|cyber\s*security|cybersecurity|infosec|information\s+security|vapt|cert-?in|cloud\s*(?:hosting|migration|service|infrastructure|computing)|aws|azure|saas|iaas|paas|web\s*portal|e-?governance|website|web\s+application|mobile\s+app(?:lication)?|server|rack\s+server|blade\s+server|workstation|desktop\s+computer|laptop|computer\s+system|all\s+in\s+one\s+pc|network\s+(?:switch|bandwidth|attached\s+storage)|networking|ethernet|firewall|router|database|dbms|rdbms|data\s+(?:migration|center|centre|analytics|science)|erp|crm|enterprise\s+email|digitization|it\s+infrastructure|it\s+system|it\s+support|ai\s+workstation|ai\s+lab|artificial\s+intelligence|machine\s+learning)\b/i;
+  const NON_IT_CONFLICT_RE =
+    /\b(?:biomedical|bio-?medical|medical|hospital|surgical|pathology|diagnostic|substation|transformer|battery|refilling|hydrotesting|fire\s+extinguisher|fast\s+intercept\s+craft|vessel|boat|ship|marine|bleaching|toilet|building|civil\s+work|painting|road|highway|bridge|culvert|fencing|drain|boundary\s+wall|housekeeping|sweeper|horticulture|elevator|lift|hvac|dg\s+set|generator|ro\s+plant|water\s+cooler|vehicle\s+hiring|lcv\s+truck|mat\s+portal|tunnel\s+portal)\b/i;
+  const IT_SYNONYMS: Record<string, readonly string[]> = {
+    "software development": ["software development", "software", "application development", "web development", "productivity suite", "enterprise email"],
+    "web portal": ["web portal", "e-governance portal", "online portal", "website", "web application", "digital portal"],
+    "mobile application": ["mobile application", "mobile app", "android app", "ios app"],
+    "cloud hosting": ["cloud hosting", "cloud migration", "cloud infrastructure", "aws", "azure", "cloud", "saas"],
+    cybersecurity: ["cybersecurity", "cyber security", "infosec", "information security", "security audit", "vapt", "cert-in", "firewall"],
+    "it infrastructure": ["it infrastructure", "infrastructure audit", "it system", "network bandwidth", "computer system", "desktop computer", "workstation", "all in one pc", "digital"],
+    erp: ["erp", "crm", "enterprise resource planning", "enterprise email"],
+    "database management": ["database management", "database", "dbms", "rdbms", "data migration", "storage solution", "network attached storage"],
+    server: ["server", "rack server", "workstation server", "network attached storage"],
+    networking: ["networking", "network switch", "network bandwidth", "ethernet", "lan", "wan", "rf access network", "router", "firewall"],
+    ai: ["ai", "artificial intelligence", "machine learning", "ai lab", "ai workstation"],
+    "data analytics": ["data analytics", "analytics", "data migration", "business intelligence", "dashboard"],
+  };
+
+  const titleScope = [cleanedTitle, doc.category, doc.description].filter(Boolean).join(" ");
+  const strongItHit = STRONG_IT_CONTEXT_RE.test(haystack);
+  const nonItConflict = NON_IT_CONFLICT_RE.test(titleScope);
+  const itDomainMismatch = isItProfile && nonItConflict && !strongItHit;
+
+  let matchedKeywords = profileTerms.filter((t) => {
+    const tl = t.toLowerCase().trim();
+    if (!isItProfile) return containsTerm(haystack, t);
+    if (tl === "amc" || tl === "annual maintenance contract") {
+      return containsTerm(haystack, t) && strongItHit && !nonItConflict;
+    }
+    if (tl === "web portal" || tl === "portal") {
+      return (
+        IT_SYNONYMS["web portal"].some((alt) => containsTerm(haystack, alt)) &&
+        !/\b(?:mat|tunnel)\s+portal\b/i.test(haystack)
+      );
+    }
+    const alts = IT_SYNONYMS[tl];
+    if (alts) return alts.some((alt) => containsTerm(haystack, alt));
+    return containsTerm(haystack, t);
+  });
+  if (
+    isItProfile &&
+    !strongItHit &&
+    matchedKeywords.every((k) => new Set(["amc", "it", "services", "server"]).has(k.toLowerCase()))
+  ) {
+    matchedKeywords = [];
+  }
+
+  const excludedHits = uniqueTerms(profile.excluded_keywords ?? []).filter((t) => containsTerm(haystack, t));
+  const expertHits = (profile.key_experts ?? []).filter((ex) => containsTerm(haystack, ex));
+  const noiseExcluded =
+    excludedHits.length > 0 ||
+    itDomainMismatch ||
+    (NOISE_EXCLUSION_RE.test(titleScope) && !CONSULTANCY_OVERRIDE_RE.test(haystack));
+
+  const ehmBucketSet = new Set<string>(EHM_CATEGORIES.filter((c) => c !== "General / Other"));
+  const customProfileVerticals =
+    enabledVerticals.length > 0 && !enabledVerticals.some((v) => ehmBucketSet.has(v));
   const verticalHit =
     !noiseExcluded &&
     ehmCategory !== "General / Other" &&
     (enabledVerticals.length === 0 || enabledVerticals.includes(ehmCategory));
+  const itAuthorityHit =
+    isItProfile &&
+    /\b(?:nic|meity|stpi|c-dac|cdac|uidai|cert-in|negd|digital|it\s+dept|electronics|information\s+technology|msedcl)\b/i.test(
+      doc.authority ?? "",
+    );
 
   // Pillar 1: Domain & Scope Alignment (35 pts)
   let domainPts = 0;
   if (verticalHit) domainPts += 12;
+  else if (!noiseExcluded && customProfileVerticals && matchedKeywords.length > 0) {
+    domainPts += matchedKeywords.length >= 2 || strongItHit ? 12 : 10;
+  }
   if (matchedKeywords.length > 0) domainPts += Math.min(23, 11 + (matchedKeywords.length - 1) * 4);
-  if (expertHits.length > 0 && domainPts < 35) domainPts = Math.min(35, domainPts + 3);
+  if ((expertHits.length > 0 || itAuthorityHit) && !noiseExcluded && domainPts < 35) {
+    domainPts = Math.min(35, domainPts + 3);
+  }
   if (noiseExcluded) domainPts = 0;
   domainPts = Math.min(35, domainPts);
   const domainStatus: ScorePillarItem["status"] = domainPts >= 22 ? "pass" : domainPts >= 10 ? "warn" : "fail";
-  const domainDetail = noiseExcluded
-    ? "Non-consultancy manpower/logistics/maintenance scope detected (-40 penalty; capped below 45%)"
-    : matchedKeywords.length > 0
-      ? `Vertical '${ehmCategory}'; ${matchedKeywords.length} profile keyword match(es)`
-      : `Vertical '${ehmCategory}'; limited direct keyword overlap`;
+  const companyLabel = profile.companyName ?? "Company";
+  const domainDetail =
+    excludedHits.length > 0
+      ? `Excluded negative keyword(s): ${excludedHits.join(", ")}`
+      : itDomainMismatch
+        ? "Cross-domain non-IT tender (biomedical/civil/mechanical scope) outside active IT profile"
+        : noiseExcluded
+          ? "Non-consultancy manpower/logistics/maintenance scope detected (-40 penalty; capped below 45%)"
+          : matchedKeywords.length > 0
+            ? `Vertical '${ehmCategory}'; ${matchedKeywords.length} profile keyword match(es)`
+            : `Vertical '${ehmCategory}'; limited direct keyword overlap`;
 
   const gaps: string[] = [];
-  if (noiseExcluded) {
+  if (excludedHits.length > 0) {
+    gaps.push(`Excluded domain keyword(s) matched: ${excludedHits.join(", ")}`);
+  } else if (itDomainMismatch) {
+    gaps.push("Cross-domain non-IT scope (biomedical/civil/mechanical) does not match active IT profile.");
+  } else if (noiseExcluded) {
     gaps.push("Non-consultancy manpower/logistics/maintenance scope (-40 pts penalty; capped below 45%).");
   } else if (domainPts < 12) {
-    gaps.push("Weak scope overlap with EHM consultancy verticals & target keywords.");
+    gaps.push(`Weak scope overlap with ${companyLabel} verticals & target keywords.`);
   }
 
   // Pillar 2: Financial & Turnover Eligibility (20 pts)
@@ -399,7 +488,7 @@ export function computeDeepFitScore(
 
   let finPts = 16;
   let finStatus: ScorePillarItem["status"] = "pass";
-  let finDetail = `EHM turnover Rs. ${profTurnoverLakhs} L`;
+  let finDetail = `${companyLabel} turnover Rs. ${profTurnoverLakhs} L`;
   if (reqTurnover != null) {
     if (profTurnoverInr >= reqTurnover) {
       finPts = 20;
@@ -440,7 +529,7 @@ export function computeDeepFitScore(
 
   let expPts = matchingProjects.length > 0 ? 18 : 10;
   let expStatus: ScorePillarItem["status"] = matchingProjects.length > 0 ? "pass" : "warn";
-  let expDetail = `${yearsOp} yrs in operation; ${matchingProjects.length} matching EHM past project(s)`;
+  let expDetail = `${yearsOp} yrs in operation; ${matchingProjects.length} matching ${companyLabel} past project(s)`;
   if (expYearsReq != null) {
     if (yearsOp >= expYearsReq) {
       expPts = matchingProjects.length > 0 ? 20 : 17;
@@ -453,7 +542,7 @@ export function computeDeepFitScore(
     } else {
       expPts = 5;
       expStatus = "fail";
-      const gapMsg = `Experience requirement (${expYearsReq} yrs) exceeds EHM years (${yearsOp} yrs)`;
+      const gapMsg = `Experience requirement (${expYearsReq} yrs) exceeds ${companyLabel} years (${yearsOp} yrs)`;
       expDetail = gapMsg;
       gaps.push(gapMsg);
     }
@@ -525,9 +614,12 @@ export function computeDeepFitScore(
   ];
 
   const rawScore = breakdown.reduce((sum, b) => sum + b.score, 0);
-  const fitScore = noiseExcluded
-    ? Math.min(44, Math.max(0, rawScore - 40))
-    : Math.min(100, Math.max(0, rawScore));
+  const fitScore =
+    excludedHits.length > 0 || itDomainMismatch
+      ? Math.min(39, Math.max(0, rawScore - 45))
+      : noiseExcluded
+        ? Math.min(44, Math.max(0, rawScore - 40))
+        : Math.min(100, Math.max(0, rawScore));
   const mustThresh = profile.must_file_threshold ?? 80;
   const mayThresh = profile.may_file_threshold ?? 60;
   const tier: RecommendationTier =

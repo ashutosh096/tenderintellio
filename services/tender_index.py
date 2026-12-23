@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _CENTRAL_SOURCES = (
     "gem_browser",
@@ -26,10 +27,11 @@ _CENTRAL_SOURCES = (
 )
 
 
-def _search_blob(row: dict[str, Any]) -> str:
+def _search_blob(row: dict[str, Any], pdf_text: str = "") -> str:
     fields = (
         row.get("id"),
         row.get("title"),
+        row.get("description"),
         row.get("authority"),
         row.get("tender_number"),
         row.get("ref"),
@@ -39,8 +41,74 @@ def _search_blob(row: dict[str, Any]) -> str:
         row.get("category"),
         row.get("ehm_category"),
         row.get("source"),
+        " ".join(str(k) for k in (row.get("keywords") or []) if k),
+        pdf_text[:8000] if pdf_text else "",
     )
     return " ".join(str(v) for v in fields if v).lower()
+
+
+def _extract_pdf_text(data_dir: Path, row: dict[str, Any]) -> str:
+    parts: list[str] = []
+    chunks = row.get("evidence_chunks") or []
+    if isinstance(chunks, list):
+        for ch in chunks:
+            if isinstance(ch, dict) and ch.get("text"):
+                parts.append(str(ch["text"]))
+    tid = str(row.get("id") or "")
+    if not parts and tid:
+        for cand in (
+            data_dir / "extracted-text" / f"{tid}.json.gz",
+            data_dir / "indexes" / "chunks" / f"{tid}.json.gz",
+            data_dir / "extracted-text" / f"{tid}.json",
+        ):
+            if not cand.is_file():
+                continue
+            try:
+                raw_bytes = cand.read_bytes()
+                if cand.suffix == ".gz":
+                    raw_bytes = gzip.decompress(raw_bytes)
+                pages = json.loads(raw_bytes.decode("utf-8"))
+                if isinstance(pages, list):
+                    for pg in pages[:12]:
+                        if isinstance(pg, dict) and pg.get("text"):
+                            parts.append(str(pg["text"]))
+                if parts:
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+    joined = re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return joined[:24000]
+
+
+def _fts_tokens(q: str) -> list[str]:
+    return [tok for tok in re.findall(r"[A-Za-z0-9]{2,}", q.lower()) if tok not in {"and", "or", "not"}]
+
+
+def _matched_fields_for_row(
+    row: dict[str, Any],
+    pdf_text: str,
+    terms: list[str],
+    phrase: str,
+) -> list[str]:
+    labels: list[str] = []
+    checks: list[tuple[str, str]] = [
+        ("Title", str(row.get("title") or "")),
+        ("Tender ID", str(row.get("tender_number") or "")),
+        ("Ref No.", str(row.get("ref") or "")),
+        ("Authority", str(row.get("authority") or "")),
+        ("Description", str(row.get("description") or "")),
+        ("Location", " ".join(str(v) for v in (row.get("state"), row.get("city"), row.get("district")) if v)),
+        ("Portal", str(row.get("source") or "").replace("_", " ")),
+        ("Keywords", " ".join(str(v) for v in (row.get("category"), row.get("ehm_category")) if v)),
+        ("NIT PDF Text", pdf_text),
+    ]
+    for label, txt in checks:
+        low = txt.lower()
+        if not low:
+            continue
+        if (phrase and phrase in low) or any(t in low for t in terms):
+            labels.append(label)
+    return labels
 
 
 class TenderIndexStore:
@@ -98,7 +166,15 @@ class TenderIndexStore:
             st = index_path.stat()
             sig = (index_path, st.st_mtime_ns, st.st_size)
             if self._loaded_sig == sig and self.db_path.exists():
-                return self._total_tenders, self._last_synced_at, st.st_mtime_ns
+                conn = self._connect()
+                try:
+                    has_fts = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenders_fts'"
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if has_fts:
+                    return self._total_tenders, self._last_synced_at, st.st_mtime_ns
 
             rows_raw = json.loads(gzip.decompress(index_path.read_bytes()))
             rows = rows_raw if isinstance(rows_raw, list) else []
@@ -137,34 +213,83 @@ class TenderIndexStore:
                     published_at TEXT,
                     first_seen_at TEXT,
                     search_text TEXT NOT NULL,
+                    pdf_text TEXT NOT NULL DEFAULT '',
                     raw_json TEXT NOT NULL
                 )
                 """
             )
-            payload = [
-                (
-                    str(r.get("id") or f"row-{idx}"),
-                    idx,
-                    r.get("title"),
-                    r.get("authority"),
-                    r.get("source"),
-                    r.get("state"),
-                    r.get("category"),
-                    r.get("ehm_category"),
-                    r.get("status"),
-                    r.get("value") if isinstance(r.get("value"), (int, float)) else None,
-                    r.get("closing_at"),
-                    r.get("published_at"),
-                    r.get("first_seen_at"),
-                    _search_blob(r),
-                    json.dumps(r, ensure_ascii=False),
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE tenders_fts USING fts5(
+                    id UNINDEXED,
+                    title,
+                    tender_number,
+                    ref,
+                    description,
+                    keywords,
+                    authority,
+                    category,
+                    state,
+                    source,
+                    pdf_text,
+                    tokenize='unicode61 remove_diacritics 2'
                 )
-                for idx, r in enumerate(rows)
-                if isinstance(r, dict)
-            ]
+                """
+            )
+            payload = []
+            fts_payload = []
+            for idx, r in enumerate(rows):
+                if not isinstance(r, dict):
+                    continue
+                tid = str(r.get("id") or f"row-{idx}")
+                pdf_txt = _extract_pdf_text(self.data_dir, r)
+                kw_blob = " ".join(
+                    str(x)
+                    for x in ([r.get("category"), r.get("ehm_category")] + list(r.get("keywords") or []))
+                    if x
+                )
+                payload.append(
+                    (
+                        tid,
+                        idx,
+                        r.get("title"),
+                        r.get("authority"),
+                        r.get("source"),
+                        r.get("state"),
+                        r.get("category"),
+                        r.get("ehm_category"),
+                        r.get("status"),
+                        r.get("value") if isinstance(r.get("value"), (int, float)) else None,
+                        r.get("closing_at"),
+                        r.get("published_at"),
+                        r.get("first_seen_at"),
+                        _search_blob(r, pdf_txt),
+                        pdf_txt,
+                        json.dumps(r, ensure_ascii=False),
+                    )
+                )
+                fts_payload.append(
+                    (
+                        tid,
+                        str(r.get("title") or ""),
+                        str(r.get("tender_number") or ""),
+                        str(r.get("ref") or ""),
+                        str(r.get("description") or ""),
+                        kw_blob,
+                        str(r.get("authority") or ""),
+                        str(r.get("category") or ""),
+                        " ".join(str(x) for x in (r.get("state"), r.get("city"), r.get("district")) if x),
+                        str(r.get("source") or "").replace("_", " "),
+                        pdf_txt,
+                    )
+                )
             conn.executemany(
-                "INSERT OR REPLACE INTO tenders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO tenders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 payload,
+            )
+            conn.executemany(
+                "INSERT INTO tenders_fts(id, title, tender_number, ref, description, keywords, authority, category, state, source, pdf_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                fts_payload,
             )
             conn.execute("CREATE INDEX idx_tenders_source ON tenders(source)")
             conn.execute("CREATE INDEX idx_tenders_state ON tenders(state)")
@@ -187,6 +312,8 @@ class TenderIndexStore:
         sort: str = "",
         limit: int | None = None,
         offset: int = 0,
+        profile: dict[str, Any] | None = None,
+        scorer: Callable[[dict[str, Any], list[dict[str, Any]], dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         total_indexed, last_synced_at, _ = self.ensure_fresh()
         if total_indexed == 0 or not self.db_path.exists():
@@ -195,6 +322,7 @@ class TenderIndexStore:
                 "limit": limit,
                 "offset": max(0, offset),
                 "last_synced_at": last_synced_at,
+                "relaxed": False,
                 "items": [],
             }
 
@@ -205,7 +333,7 @@ class TenderIndexStore:
             portals = [p.strip() for p in portal.split(",") if p.strip()]
             if portals:
                 placeholders = ",".join("?" for _ in portals)
-                clauses.append(f"source IN ({placeholders})")
+                clauses.append(f"t.source IN ({placeholders})")
                 params.extend(portals)
 
         if state.strip():
@@ -213,48 +341,150 @@ class TenderIndexStore:
             if st_val == "Central / Pan-India":
                 ph = ",".join("?" for _ in _CENTRAL_SOURCES)
                 clauses.append(
-                    f"(state IS NULL OR state = '' OR LOWER(state) LIKE '%delhi%' OR LOWER(state) LIKE '%central%' OR source IN ({ph}))"
+                    f"(t.state IS NULL OR t.state = '' OR LOWER(t.state) LIKE '%delhi%' OR LOWER(t.state) LIKE '%central%' OR t.source IN ({ph}))"
                 )
                 params.extend(_CENTRAL_SOURCES)
             else:
-                clauses.append("LOWER(COALESCE(state, '')) = LOWER(?)")
+                clauses.append("LOWER(COALESCE(t.state, '')) = LOWER(?)")
                 params.append(st_val)
 
         if category.strip():
             cat_val = category.strip()
             clauses.append(
-                "(LOWER(COALESCE(category, '')) = LOWER(?) OR LOWER(COALESCE(ehm_category, '')) = LOWER(?) OR LOWER(COALESCE(category, '')) LIKE ?)"
+                "(LOWER(COALESCE(t.category, '')) = LOWER(?) OR LOWER(COALESCE(t.ehm_category, '')) = LOWER(?) OR LOWER(COALESCE(t.category, '')) LIKE ?)"
             )
             params.extend([cat_val, cat_val, f"%{cat_val.lower()}%"])
 
-        terms = [t.strip().lower() for t in q.split() if t.strip()]
-        for term in terms:
-            clauses.append("search_text LIKE ?")
+        q_clean = q.strip()
+        tokens = _fts_tokens(q_clean)
+        terms_raw = [t.strip().lower() for t in q_clean.split() if t.strip()]
+        safe_offset = max(0, offset)
+
+        # FTS5 field-weighted multi-term search (title, id, ref, description, keywords, authority, state, source, NIT PDF)
+        if q_clean and tokens:
+            conn = self._connect()
+            try:
+                base_where = f"AND {' AND '.join(clauses)}" if clauses else ""
+                fts_and = " AND ".join(f'"{tok}"*' for tok in tokens)
+                fts_or = " OR ".join(f'"{tok}"*' for tok in tokens)
+
+                def _run_fts(match_expr: str) -> list[sqlite3.Row]:
+                    sql = (
+                        "SELECT t.raw_json, t.pdf_text, "
+                        "bm25(tenders_fts, 10.0, 12.0, 10.0, 5.0, 6.0, 4.0, 3.0, 2.5, 2.0, 1.5) AS fts_rank "
+                        "FROM tenders_fts JOIN tenders t ON t.id = tenders_fts.id "
+                        f"WHERE tenders_fts MATCH ? {base_where} "
+                        "ORDER BY fts_rank ASC LIMIT 500"
+                    )
+                    return conn.execute(sql, [match_expr, *params]).fetchall()
+
+                rows = _run_fts(fts_and)
+                relaxed = False
+                if not rows and len(tokens) >= 2:
+                    rows = _run_fts(fts_or)
+                    relaxed = bool(rows)
+
+                # Also catch exact substring / tender-ID hits missed by token boundaries
+                if not rows and terms_raw:
+                    like_clauses = list(clauses) + ["t.search_text LIKE ?" for _ in terms_raw]
+                    like_params = list(params) + [f"%{t}%" for t in terms_raw]
+                    like_where = f"WHERE {' AND '.join(like_clauses)}"
+                    rows = conn.execute(
+                        f"SELECT t.raw_json, t.pdf_text, -1.0 AS fts_rank FROM tenders t {like_where} LIMIT 500",
+                        like_params,
+                    ).fetchall()
+            finally:
+                conn.close()
+
+            phrase = q_clean.lower()
+            ranked_records: list[tuple[float, dict[str, Any]]] = []
+            max_bm25 = max((abs(float(r[2])) for r in rows), default=1.0) or 1.0
+            for r in rows:
+                item = json.loads(r[0])
+                pdf_txt = str(r[1] or "")
+                raw_rel = abs(float(r[2])) / max_bm25
+                tid_val = str(item.get("tender_number") or "").lower()
+                ref_val = str(item.get("ref") or "").lower()
+                title_val = str(item.get("title") or "").lower()
+                if phrase in (tid_val, ref_val, str(item.get("id") or "").lower()):
+                    raw_rel += 1.5
+                elif len(phrase) >= 4 and phrase in title_val:
+                    raw_rel += 0.65
+                elif all(t in title_val for t in tokens):
+                    raw_rel += 0.25
+
+                rel_norm = min(100.0, round(raw_rel * 55.0, 1))
+                fit_score = 0
+                matched_kw: list[str] = []
+                if profile is not None and scorer is not None:
+                    chunks_arg = [{"text": pdf_txt}] if pdf_txt else []
+                    scored = scorer(item, chunks_arg, profile)
+                    fit_score = int(scored.get("fit_score") or 0)
+                    matched_kw = list(scored.get("matched_keywords") or [])
+
+                combined = round(0.65 * rel_norm + 0.35 * fit_score, 2) if scorer else rel_norm
+                matched_fields = _matched_fields_for_row(item, pdf_txt, terms_raw or tokens, phrase)
+                item["_search_match"] = {
+                    "relevance_score": rel_norm,
+                    "fit_score": fit_score,
+                    "combined_score": combined,
+                    "matched_fields": matched_fields,
+                    "matched_keywords": matched_kw[:6],
+                }
+                ranked_records.append((combined, item))
+
+            sort_key = sort.strip().lower()
+            if sort_key == "closing":
+                ranked_records.sort(key=lambda pair: (pair[1].get("closing_at") is None, str(pair[1].get("closing_at") or "9999")))
+            elif sort_key == "newest":
+                ranked_records.sort(key=lambda pair: str(pair[1].get("published_at") or ""), reverse=True)
+            elif sort_key == "value":
+                ranked_records.sort(key=lambda pair: float(pair[1].get("value") or -1), reverse=True)
+            else:
+                ranked_records.sort(key=lambda pair: pair[0], reverse=True)
+
+            total = len(ranked_records)
+            if limit is not None:
+                eff_limit = max(1, min(500, int(limit)))
+                sliced = [pair[1] for pair in ranked_records[safe_offset : safe_offset + eff_limit]]
+            else:
+                eff_limit = total
+                sliced = [pair[1] for pair in ranked_records]
+            return {
+                "total": total,
+                "limit": eff_limit,
+                "offset": safe_offset,
+                "last_synced_at": last_synced_at,
+                "relaxed": relaxed,
+                "items": sliced,
+            }
+
+        for term in terms_raw:
+            clauses.append("t.search_text LIKE ?")
             params.append(f"%{term}%")
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
         sort_key = sort.strip().lower()
         if sort_key == "closing":
-            order_sql = "ORDER BY CASE WHEN closing_at IS NULL THEN 1 ELSE 0 END, closing_at ASC, seq ASC"
+            order_sql = "ORDER BY CASE WHEN t.closing_at IS NULL THEN 1 ELSE 0 END, t.closing_at ASC, t.seq ASC"
         elif sort_key == "newest":
-            order_sql = "ORDER BY CASE WHEN published_at IS NULL THEN 1 ELSE 0 END, published_at DESC, seq ASC"
+            order_sql = "ORDER BY CASE WHEN t.published_at IS NULL THEN 1 ELSE 0 END, t.published_at DESC, t.seq ASC"
         elif sort_key == "value":
-            order_sql = "ORDER BY CASE WHEN value IS NULL THEN 1 ELSE 0 END, value DESC, seq ASC"
+            order_sql = "ORDER BY CASE WHEN t.value IS NULL THEN 1 ELSE 0 END, t.value DESC, t.seq ASC"
         else:
-            order_sql = "ORDER BY seq ASC"
+            order_sql = "ORDER BY t.seq ASC"
 
-        safe_offset = max(0, offset)
         conn = self._connect()
         try:
-            total = int(conn.execute(f"SELECT COUNT(*) FROM tenders {where_sql}", params).fetchone()[0])
+            total = int(conn.execute(f"SELECT COUNT(*) FROM tenders t {where_sql}", params).fetchone()[0])
             if limit is not None:
                 eff_limit = max(1, min(500, int(limit)))
-                sql = f"SELECT raw_json FROM tenders {where_sql} {order_sql} LIMIT ? OFFSET ?"
+                sql = f"SELECT t.raw_json FROM tenders t {where_sql} {order_sql} LIMIT ? OFFSET ?"
                 rows = conn.execute(sql, [*params, eff_limit, safe_offset]).fetchall()
             else:
                 eff_limit = total
-                sql = f"SELECT raw_json FROM tenders {where_sql} {order_sql}"
+                sql = f"SELECT t.raw_json FROM tenders t {where_sql} {order_sql}"
                 rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
@@ -265,6 +495,7 @@ class TenderIndexStore:
             "limit": eff_limit,
             "offset": safe_offset,
             "last_synced_at": last_synced_at,
+            "relaxed": False,
             "items": items,
         }
 

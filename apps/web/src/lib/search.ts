@@ -8,10 +8,10 @@ import type { TenderDoc } from "./types";
 function createIndex(): MiniSearch<TenderDoc> {
   return new MiniSearch<TenderDoc>({
     idField: "id",
-    fields: ["tender_number", "ref", "title", "category", "authority", "state", "city", "district", "source"],
+    fields: ["tender_number", "ref", "title", "description", "category", "ehm_category", "authority", "state", "city", "district", "source"],
     storeFields: ["id"],
     searchOptions: {
-      boost: { tender_number: 8, ref: 6, title: 3.5, category: 2, authority: 1.5 },
+      boost: { tender_number: 8, ref: 6, title: 3.5, description: 2.5, category: 2, ehm_category: 1.8, authority: 1.5 },
       prefix: true,
       // typo tolerance only for real words: numbers and short tokens must match exactly
       fuzzy: (term) => (term.length <= 3 || /\d/.test(term) ? false : 0.2),
@@ -109,8 +109,30 @@ export function searchDocs(
 }
 
 export function searchableText(d: TenderDoc): string {
-  return [d.title, d.authority, d.category, d.ref, d.tender_number, d.id, d.state, d.city, d.district,
+  return [d.title, d.description, d.authority, d.category, d.ehm_category, d.ref, d.tender_number, d.id, d.state, d.city, d.district,
     d.source?.replace(/_/g, " ")].join(" ").toLowerCase();
+}
+
+export function matchedFieldsForDoc(d: TenderDoc, query: string): string[] {
+  const q = norm(query);
+  if (!q) return [];
+  const terms = q.split(/\s+/).filter(Boolean);
+  const fields: [string, string | null | undefined][] = [
+    ["Title", d.title],
+    ["Tender ID", d.tender_number],
+    ["Ref No.", d.ref],
+    ["Authority", d.authority],
+    ["Description", d.description],
+    ["Location", [d.state, d.city, d.district].filter(Boolean).join(" ")],
+    ["Portal", d.source?.replace(/_/g, " ")],
+  ];
+  const matched: string[] = [];
+  for (const [label, raw] of fields) {
+    const low = (raw ?? "").toLowerCase();
+    if (!low) continue;
+    if (low.includes(q) || terms.some((t) => low.includes(t))) matched.push(label);
+  }
+  return matched;
 }
 
 /** Cheap substring search used while the index is still being built. */

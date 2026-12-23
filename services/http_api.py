@@ -6,6 +6,7 @@ import json
 import logging
 import mimetypes
 import re
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from services.ai_analyzer import (
     active_llm_provider,
     analyze_tender,
+    compute_deep_fit_score,
     fetch_or_load_tender_pdf,
     load_ehm_profile,
     load_ehm_profiles_bundle,
@@ -148,7 +150,7 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
-            if path in ("/api/tenders", "/api/tenders/"):
+            if path in ("/api/tenders", "/api/tenders/", "/api/search", "/api/search/"):
                 qs = parse_qs(parsed.query)
                 limit_raw = (qs.get("limit") or [None])[0]
                 offset_raw = (qs.get("offset") or ["0"])[0]
@@ -158,19 +160,90 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
                 except ValueError:
                     self._send_json(400, {"error": "Invalid pagination parameter"})
                     return
+                q_str = (qs.get("q") or [""])[0]
+                active_prof = load_ehm_profile(data_dir) if q_str.strip() else None
                 res = index_store.query_tenders(
-                    q=(qs.get("q") or [""])[0],
+                    q=q_str,
                     state=(qs.get("state") or [""])[0],
                     portal=(qs.get("portal") or qs.get("source") or [""])[0],
                     category=(qs.get("category") or [""])[0],
                     sort=(qs.get("sort") or [""])[0],
                     limit=limit_val,
                     offset=offset_val,
+                    profile=active_prof,
+                    scorer=compute_deep_fit_score if active_prof is not None else None,
                 )
                 self._send_json(200, res)
                 return
             if path in ("/api/sources", "/api/sources/"):
                 self._send_json(200, index_store.source_summary())
+                return
+            if path in ("/api/for-you", "/api/for-you/"):
+                qs = parse_qs(parsed.query)
+                try:
+                    limit_val = max(1, min(200, int((qs.get("limit") or ["20"])[0])))
+                except ValueError:
+                    limit_val = 20
+                include_closed = (qs.get("include_closed") or ["false"])[0].lower() in ("1", "true", "yes")
+                tier_filter = (qs.get("tier") or ["ALL"])[0].upper()
+                profile = load_ehm_profile(data_dir)
+                all_res = index_store.query_tenders(limit=None, offset=0)
+                now_iso = datetime.now(timezone.utc)
+                scored_items: list[dict[str, Any]] = []
+                must_count = 0
+                may_count = 0
+                for row in all_res.get("items") or []:
+                    closing = row.get("closing_at")
+                    is_closed = str(row.get("status") or "").lower() == "closed"
+                    if not is_closed and isinstance(closing, str) and closing:
+                        try:
+                            is_closed = datetime.fromisoformat(closing.replace("Z", "+00:00")) <= now_iso
+                        except ValueError:
+                            pass
+                    if is_closed and not include_closed:
+                        continue
+                    deep = compute_deep_fit_score(row, [], profile)
+                    tier = deep["recommendation_tier"]
+                    if tier == "MUST_FILE":
+                        must_count += 1
+                    elif tier == "MAY_FILE":
+                        may_count += 1
+                    if tier_filter in ("MUST_FILE", "MAY_FILE", "LOW_FIT") and tier != tier_filter:
+                        continue
+                    scored_items.append(
+                        {
+                            "id": row.get("id"),
+                            "title": row.get("title"),
+                            "authority": row.get("authority"),
+                            "source": row.get("source"),
+                            "state": row.get("state"),
+                            "closing_at": row.get("closing_at"),
+                            "fit_score": deep["fit_score"],
+                            "recommendation_tier": tier,
+                            "matched_keywords": deep["matched_keywords"],
+                            "eligibility_gaps": deep["eligibility_gaps"][:3],
+                        }
+                    )
+                scored_items.sort(
+                    key=lambda x: (x["fit_score"], len(x["matched_keywords"])),
+                    reverse=True,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "active_profile": {
+                            "id": profile.get("id"),
+                            "companyName": profile.get("companyName"),
+                            "industry_sector": profile.get("industry_sector"),
+                            "keywords": (profile.get("verticals_and_keywords") or {}).get("keywords") or [],
+                            "excluded_keywords": profile.get("excluded_keywords") or [],
+                        },
+                        "total_evaluated": len(scored_items),
+                        "must_file_count": must_count,
+                        "may_file_count": may_count,
+                        "items": scored_items[:limit_val],
+                    },
+                )
                 return
             if path in ("/api/profile", "/api/profile/"):
                 self._send_json(200, load_ehm_profile(data_dir))
@@ -396,11 +469,11 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
     return AIHandler
 
 
-def create_server(*, host: str = "127.0.0.1", port: int = 8000, root: Path, data_dir: Path) -> ThreadingHTTPServer:
+def create_server(*, host: str = "0.0.0.0", port: int = 8000, root: Path, data_dir: Path) -> ThreadingHTTPServer:
     return ThreadingHTTPServer((host, port), make_handler(root=root, data_dir=data_dir))
 
 
-def serve(*, host: str = "127.0.0.1", port: int = 8000, root: Path, data_dir: Path) -> None:
+def serve(*, host: str = "0.0.0.0", port: int = 8000, root: Path, data_dir: Path) -> None:
     server = create_server(host=host, port=port, root=root, data_dir=data_dir)
     log.info("OpenTender local AI API listening on http://%s:%s", host, port)
     try:

@@ -727,7 +727,7 @@ function TrackRecordAnalytics({
           status,
           l1_winner:
             l1Winner.trim() ||
-            (status === "Awarded" ? profile?.companyName ?? "EHM Consultancy Private Limited" : null),
+            (status === "Awarded" ? profile?.companyName ?? "Company Name" : null),
           award_date: awardDate || null,
           source: "manual",
         },
@@ -822,7 +822,7 @@ function TrackRecordAnalytics({
               <input
                 value={l1Winner}
                 onChange={(e) => setL1Winner(e.target.value)}
-                placeholder={status === "Awarded" ? "EHM Consultancy Private Limited" : "Competitor L1 bidder name"}
+                placeholder={status === "Awarded" ? (profile?.companyName ?? "Company Name") : "Competitor L1 bidder name"}
                 className="input mt-1 w-full"
               />
             </label>
@@ -1065,7 +1065,7 @@ function TrackRecordAnalytics({
 }
 
 function CompanySearchTab({ profile }: { profile: CompanyProfile | null }) {
-  const [query, setQuery] = useState("ehm");
+  const [query, setQuery] = useState(() => (profile?.companyName?.split(/\s+/)[0] || "ehm").toLowerCase());
   const [results, setResults] = useState<CompanySearchResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -1387,6 +1387,30 @@ export function ProfileFields({
   const locations = form.preferred_locations ?? [];
   const completedProjects = form.completed_projects ?? [];
   const ticket = form.ticket_size_range ?? { min_lakhs: 5, max_lakhs: 500, max_emd_lakhs: 15 };
+  const isEhmCompany = !form.id || form.id === DEFAULT_EHM_PROFILE.id;
+  const companyShort =
+    (form.companyName ?? "EHM").replace(/\s+(?:Private\s+Limited|Pvt\.?\s*Ltd\.?|LLP)\b/gi, "").trim() || "Company";
+  const verticalOptions = isEhmCompany
+    ? EHM_SERVICE_VERTICALS
+    : Array.from(new Set([...(form.verticals_and_keywords?.verticals ?? []), ...EHM_SERVICE_VERTICALS]));
+  const suggestedKeywords = isEhmCompany
+    ? SUGGESTED_EHM_KEYWORDS
+    : Array.from(
+        new Set([
+          ...(form.verticals_and_keywords?.keywords ?? []),
+          "software development",
+          "web portal",
+          "mobile application",
+          "cloud hosting",
+          "cybersecurity",
+          "ERP",
+          "database management",
+          "server",
+          "networking",
+          "AI",
+          "data analytics",
+        ]),
+      );
 
   const setKeywords = (nextKw: string[]) => {
     const seen = new Set<string>();
@@ -1497,7 +1521,7 @@ export function ProfileFields({
       <div className="rounded-lg border border-accent-200 bg-accent-50/30 p-4 space-y-3">
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wide text-ink-700">
-            1. EHM Service Verticals &amp; Target Keywords
+            1. {isEhmCompany ? "EHM" : companyShort} Service Verticals &amp; Target Keywords
           </h3>
           <p className="mt-0.5 text-[11px] text-ink-500">
             Select active service verticals and add or remove domain keywords matched across titles &amp; PDFs (35 pts).
@@ -1505,7 +1529,7 @@ export function ProfileFields({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {EHM_SERVICE_VERTICALS.map((v) => {
+          {verticalOptions.map((v) => {
             const active = verticals.includes(v);
             return (
               <button
@@ -1578,10 +1602,10 @@ export function ProfileFields({
 
           <div className="mt-3 border-t border-accent-200/70 pt-2.5">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-500">
-              Suggested EHM Keywords (click to toggle)
+              Suggested {isEhmCompany ? "EHM" : companyShort} Keywords (click to toggle)
             </p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5" aria-label="Suggested EHM Keywords">
-              {SUGGESTED_EHM_KEYWORDS.map((kw) => {
+            <div className="mt-1.5 flex flex-wrap gap-1.5" aria-label={`Suggested ${isEhmCompany ? "EHM" : companyShort} Keywords`}>
+              {suggestedKeywords.map((kw) => {
                 const active = keywords.some((k) => k.toLowerCase() === kw.toLowerCase());
                 return (
                   <button

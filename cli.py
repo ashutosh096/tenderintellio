@@ -636,7 +636,7 @@ def email_alerts(subscriptions: Path = typer.Argument(..., exists=True), send: b
 
 
 @app.command("serve-api")
-def serve_api(host: str = "127.0.0.1", port: int = 8000) -> None:
+def serve_api(host: str = "0.0.0.0", port: int = 8000) -> None:
     """Serve the local AI Analysis & Tender API on port 8000."""
     try:
         import uvicorn

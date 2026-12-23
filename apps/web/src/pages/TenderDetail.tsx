@@ -1406,7 +1406,13 @@ function Timeline({ doc }: { doc: TenderDoc }) {
   );
 }
 
-export function buildAnalysisBriefMarkdown(doc: TenderDoc, analysis: TenderAIAnalysis): string {
+export function buildAnalysisBriefMarkdown(
+  doc: TenderDoc,
+  analysis: TenderAIAnalysis,
+  companyName?: string | null,
+): string {
+  const activeCompanyName = companyName?.trim() || "EHM Consultancy Private Limited";
+  const activeCompanyShort = /^EHM\b/i.test(activeCompanyName) ? "EHM" : activeCompanyName;
   const fit = analysis.ehm_fit_verdict;
   const c = analysis.commercial_clauses;
   const jv = analysis.jv_consortium;
@@ -1418,7 +1424,7 @@ export function buildAnalysisBriefMarkdown(doc: TenderDoc, analysis: TenderAIAna
         ? "May File"
         : "Low Fit";
   const lines: string[] = [
-    `# EHM Consultancy Go / No-Go Analysis`,
+    `# ${activeCompanyName} Go / No-Go Analysis`,
     "",
     `- **Tender:** ${doc.title ?? doc.id}`,
     `- **Tender ID:** ${doc.tender_number ?? doc.id}`,
@@ -1428,7 +1434,7 @@ export function buildAnalysisBriefMarkdown(doc: TenderDoc, analysis: TenderAIAna
     `- **Recommendation:** **${tierLabel}** (**${analysis.fit_score}/100** · Verdict: **${fit.verdict}** · Vertical: ${fit.category})`,
     `- **Generated:** ${analysis.generated_at} (${analysis.model})`,
     "",
-    `## EHM Fit Scorecard`,
+    `## ${activeCompanyShort} Fit Scorecard`,
     ...analysis.score_breakdown.map(
       (b) => `- **${b.label}:** ${b.score}/${b.max_score} (${b.status.toUpperCase()}) — ${b.detail}`,
     ),
@@ -1496,6 +1502,9 @@ export function AiAnalysisView({
   onOpenCitation?: (documentTitle: string, page?: number | null) => void;
 }) {
   const [exported, setExported] = useState(false);
+  const ws = useWorkspace();
+  const activeCompanyName = ws.profile?.companyName?.trim() || "EHM Consultancy Private Limited";
+  const activeCompanyShort = /^EHM\b/i.test(activeCompanyName) ? "EHM" : activeCompanyName;
 
   const fit = analysis.ehm_fit_verdict;
   const verdictCls =
@@ -1517,9 +1526,10 @@ export function AiAnalysisView({
   const clauses = analysis.commercial_clauses;
 
   const handleExport = () => {
-    const md = buildAnalysisBriefMarkdown(doc, analysis);
+    const md = buildAnalysisBriefMarkdown(doc, analysis, activeCompanyName);
     const safeSlug = (doc.tender_number ?? doc.id.slice(0, 8)).replace(/[^A-Za-z0-9._-]+/g, "_");
-    downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), `ehm-analysis-${safeSlug}.md`);
+    const compSlug = activeCompanyShort.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "company";
+    downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), `${compSlug}-analysis-${safeSlug}.md`);
     setExported(true);
     setTimeout(() => setExported(false), 1800);
   };
@@ -1591,7 +1601,7 @@ export function AiAnalysisView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">
-              EHM Fit Scorecard (10-Pillar Profile Audit)
+              {activeCompanyShort} Fit Scorecard (10-Pillar Profile Audit)
             </h3>
             <p className="mt-0.5 text-xs text-ink-500">Vertical: {fit.category}</p>
           </div>
@@ -1647,7 +1657,7 @@ export function AiAnalysisView({
         {analysis.matched_keywords.length > 0 && (
           <div className="mt-3 border-t border-ink-100 pt-3">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
-              Matched EHM Profile Keywords
+              Matched {activeCompanyShort} Profile Keywords
             </p>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {analysis.matched_keywords.map((kw) => (
@@ -1689,7 +1699,7 @@ export function AiAnalysisView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">
-              EHM Consultancy Fit &amp; Eligibility Audit
+              {activeCompanyName} Fit &amp; Eligibility Audit
             </h3>
             <p className="mt-0.5 text-xs text-ink-500">Vertical: {fit.category}</p>
           </div>

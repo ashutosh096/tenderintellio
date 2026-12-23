@@ -20,6 +20,8 @@ export interface SavedSearch {
 export interface CompanyProfile {
   id?: string;
   companyName?: string;
+  industry_sector?: string;
+  capabilities_summary?: string;
   headquarters?: string;
   profile_version?: number;
   industries: string[];
@@ -34,6 +36,7 @@ export interface CompanyProfile {
   msme: boolean;
   startup: boolean;
   pastProjectKeywords: string[];
+  excluded_keywords?: string[];
   // 10-pillar EHM Consultancy bid profile fields
   entity_type?: "Private Limited" | "LLP" | "Proprietorship";
   years_in_operation?: number;
@@ -197,6 +200,7 @@ export function normalizeCompanyProfile(raw: Partial<CompanyProfile> | null | un
     id: src.id || (src.companyName && !/ehm/i.test(src.companyName) ? slugifyProfileId(src.companyName) : base.id),
     verticals_and_keywords: { verticals: [...verticals], keywords: [...keywords] },
     pastProjectKeywords: [...keywords],
+    excluded_keywords: [...(src.excluded_keywords ?? [])],
     avg_annual_turnover_lakhs: turnoverLakhs,
     turnover: Math.round(turnoverLakhs * 1e5),
     years_in_operation: yearsOp,

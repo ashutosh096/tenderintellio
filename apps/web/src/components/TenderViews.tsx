@@ -83,14 +83,23 @@ export function TenderRow({ doc, isNew, bookmarked, selected, match, onToggleBoo
   );
 }
 
+export interface SearchMatchHint {
+  matched_fields?: string[];
+  matched_keywords?: string[];
+}
+
 export function TenderCard({
   doc,
   isNew,
   bookmarked,
   match,
+  searchMatch,
   variant = "default",
   onToggleBookmark,
-}: Omit<RowProps, "onToggleCompare" | "selected"> & { variant?: "discover" | "default" }) {
+}: Omit<RowProps, "onToggleCompare" | "selected"> & {
+  variant?: "discover" | "default";
+  searchMatch?: SearchMatchHint;
+}) {
   const locationText = [...new Set([doc.city, doc.state])].filter(Boolean).join(", ") || "Pan-India / Central";
   const authorityText = formatAuthority(doc.authority);
   const closed = isTenderClosed(doc.status, doc.closing_at);
@@ -124,6 +133,11 @@ export function TenderCard({
             <p className="mt-1 truncate text-xs text-slate-500" title={authorityText}>
               {authorityText || "Issuing authority not listed"}
             </p>
+            {searchMatch?.matched_fields && searchMatch.matched_fields.length > 0 && (
+              <p className="mt-1 text-[11px] font-medium text-blue-700" data-testid="search-matched-fields">
+                Matched in: {searchMatch.matched_fields.slice(0, 4).join(" · ")}
+              </p>
+            )}
           </Link>
           <button
             type="button"
@@ -182,11 +196,13 @@ export function DiscoverRowCard({
   doc,
   isNew,
   bookmarked,
+  searchMatch,
   onToggleBookmark,
 }: {
   doc: TenderDoc;
   isNew: boolean;
   bookmarked: boolean;
+  searchMatch?: SearchMatchHint;
   onToggleBookmark: () => void;
 }) {
   const tenderId = doc.tender_number || doc.id;
@@ -222,6 +238,18 @@ export function DiscoverRowCard({
             <span aria-hidden>·</span>
             <span className="truncate">{authorityText}</span>
           </div>
+          {searchMatch?.matched_fields && searchMatch.matched_fields.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="search-matched-fields">
+              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700">
+                Matched in: {searchMatch.matched_fields.slice(0, 4).join(" · ")}
+              </span>
+              {(searchMatch.matched_keywords ?? []).slice(0, 2).map((kw) => (
+                <span key={kw} className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
+                  {kw}
+                </span>
+              ))}
+            </div>
+          )}
         </Link>
       </div>
 

@@ -12,14 +12,13 @@ import {
   EHM_CATEGORIES,
   evaluateProfileVerdict,
   type DeepFitScoreResult,
-  type EhmCategory,
   type ProfileVerdictResult,
 } from "../lib/match";
 import { cleanTenderTitle, formatINRCompact, isTenderClosed, relativeDeadline } from "../lib/format";
 import { useWorkspace, useSyncPrefs, type CompanyProfile } from "../lib/store";
 import type { RecommendationTier, TenderDoc } from "../lib/types";
 
-export type TierFilter = "ALL" | "MUST_FILE" | "MAY_FILE";
+export type TierFilter = "ALL" | "RECOMMENDED" | "MUST_FILE" | "MAY_FILE";
 export type ForYouViewMode = "for_today" | "all";
 
 export const FOR_TODAY_LIMIT = 20;
@@ -28,16 +27,64 @@ export interface RankedForYouItem {
   doc: TenderDoc;
   deep: DeepFitScoreResult;
   ev: ProfileVerdictResult;
-  vertical: EhmCategory;
+  vertical: string;
   stateLabel: string;
 }
 
 export interface ForYouFilterOptions {
-  verticalCounts: Map<EhmCategory, number>;
+  categories: string[];
+  verticalCounts: Map<string, number>;
   mustCount: number;
   mayCount: number;
   sources: { id: string; label: string; count: number }[];
   states: { name: string; count: number }[];
+}
+
+export function isEhmProfile(profile: CompanyProfile | null): boolean {
+  if (!profile) return true;
+  if (!profile.id || profile.id === "ehm-consultancy-pvt-ltd") return true;
+  const verts = profile.verticals_and_keywords?.verticals ?? [];
+  return verts.some((v) => (EHM_CATEGORIES as readonly string[]).includes(v) && v !== "General / Other");
+}
+
+export function classifyProfileCategory(
+  doc: TenderDoc,
+  profile: CompanyProfile | null,
+  matchedKeywords: string[] = [],
+): string {
+  if (isEhmProfile(profile)) {
+    return classifyEhmCategory(doc);
+  }
+  const verts = profile?.verticals_and_keywords?.verticals ?? [];
+  if (verts.length === 0) return "General / Other";
+  const text = `${cleanTenderTitle(doc.title, "")} ${doc.category ?? ""} ${doc.description ?? ""} ${matchedKeywords.join(" ")}`.toLowerCase();
+  const stop = new Set(["and", "for", "with", "of", "the", "services", "service", "support", "compliance", "solutions"]);
+  let bestVert = "";
+  let bestHits = 0;
+  for (const v of verts) {
+    const tokens = v
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2 && !stop.has(t));
+    // Extra IT cluster aliases per vertical name
+    const aliases: string[] = [...tokens];
+    if (/software|web|mobile/i.test(v)) aliases.push("software", "portal", "website", "app", "application", "erp");
+    if (/cloud|hosting/i.test(v)) aliases.push("cloud", "aws", "azure", "server", "storage", "database");
+    if (/cyber|security/i.test(v)) aliases.push("cyber", "security", "vapt", "firewall", "cert");
+    if (/ai|analytics|erp/i.test(v)) aliases.push("ai", "analytics", "erp", "crm", "gis", "data");
+    if (/managed|amc|support|infrastructure/i.test(v)) aliases.push("amc", "network", "networking", "computer", "workstation", "laptop", "bandwidth");
+    let hits = 0;
+    for (const tok of new Set(aliases)) {
+      if (tok.length <= 3 ? new RegExp(`(?:^|[^a-z0-9])${tok}(?:[^a-z0-9]|$)`).test(text) : text.includes(tok)) {
+        hits++;
+      }
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestVert = v;
+    }
+  }
+  return bestHits > 0 ? bestVert : "General / Other";
 }
 
 export interface ForYouMatchResult {
@@ -62,7 +109,7 @@ export function computeForYouMatches(
   params: {
     searchQuery?: string;
     viewMode?: ForYouViewMode;
-    selectedVertical?: EhmCategory | "ALL";
+    selectedVertical?: string;
     tierFilter?: TierFilter;
     selectedSource?: string;
     selectedState?: string;
@@ -71,7 +118,8 @@ export function computeForYouMatches(
   } = {},
 ): ForYouMatchResult {
   const emptyOptions: ForYouFilterOptions = {
-    verticalCounts: new Map<EhmCategory, number>(),
+    categories: [],
+    verticalCounts: new Map<string, number>(),
     mustCount: 0,
     mayCount: 0,
     sources: [],
@@ -101,13 +149,16 @@ export function computeForYouMatches(
 
   const openAll: RankedForYouItem[] = docs
     .filter((d) => (autoHideExpired ? !isExpired(d) && (d.status === "active" || d.status === "unknown") : true))
-    .map((d) => ({
-      doc: d,
-      deep: computeDeepFitScore(d, profile),
-      ev: evaluateProfileVerdict(d, profile),
-      vertical: classifyEhmCategory(d),
-      stateLabel: normalizeStateLabel(d.state),
-    }))
+    .map((d) => {
+      const deep = computeDeepFitScore(d, profile);
+      return {
+        doc: d,
+        deep,
+        ev: evaluateProfileVerdict(d, profile),
+        vertical: classifyProfileCategory(d, profile, deep.matched_keywords),
+        stateLabel: normalizeStateLabel(d.state),
+      };
+    })
     .filter((x) => matchesSearch(x.doc, x.deep.matched_keywords))
     .sort(
       (a, b) =>
@@ -115,7 +166,11 @@ export function computeForYouMatches(
         b.deep.matched_keywords.length - a.deep.matched_keywords.length,
     );
 
-  const verticalCounts = new Map<EhmCategory, number>();
+  const ehmMode = isEhmProfile(profile);
+  const configuredCats = ehmMode
+    ? [...EHM_CATEGORIES]
+    : Array.from(new Set([...(profile.verticals_and_keywords?.verticals ?? []), "General / Other"]));
+  const verticalCounts = new Map<string, number>();
   const sourceCounts = new Map<string, number>();
   const stateCounts = new Map<string, number>();
   let mustCount = 0;
@@ -141,7 +196,10 @@ export function computeForYouMatches(
 
   const matchesDropdowns = (x: RankedForYouItem) =>
     (selectedVertical === "ALL" || x.vertical === selectedVertical) &&
-    (tierFilter === "ALL" || x.deep.recommendation_tier === tierFilter) &&
+    (tierFilter === "ALL" ||
+      (tierFilter === "RECOMMENDED"
+        ? x.deep.recommendation_tier === "MUST_FILE" || x.deep.recommendation_tier === "MAY_FILE"
+        : x.deep.recommendation_tier === tierFilter)) &&
     (selectedSource === "ALL" || x.doc.source === selectedSource) &&
     (selectedState === "ALL" || x.stateLabel === selectedState);
 
@@ -152,13 +210,16 @@ export function computeForYouMatches(
     ? []
     : docs
     .filter((d) => isExpired(d))
-    .map((d) => ({
-      doc: d,
-      deep: computeDeepFitScore(d, profile),
-      ev: evaluateProfileVerdict(d, profile),
-      vertical: classifyEhmCategory(d),
-      stateLabel: normalizeStateLabel(d.state),
-    }))
+    .map((d) => {
+      const deep = computeDeepFitScore(d, profile);
+      return {
+        doc: d,
+        deep,
+        ev: evaluateProfileVerdict(d, profile),
+        vertical: classifyProfileCategory(d, profile, deep.matched_keywords),
+        stateLabel: normalizeStateLabel(d.state),
+      };
+    })
     .filter(
       (x) =>
         matchesSearch(x.doc, x.deep.matched_keywords) &&
@@ -177,6 +238,7 @@ export function computeForYouMatches(
     visibleOpen,
     closedRanked,
     options: {
+      categories: configuredCats,
       verticalCounts,
       mustCount,
       mayCount,
@@ -227,7 +289,7 @@ export function ForYouControls({
   onOpenExport,
 }: {
   viewMode: ForYouViewMode;
-  selectedVertical: EhmCategory | "ALL";
+  selectedVertical: string;
   tierFilter: TierFilter;
   selectedSource: string;
   selectedState: string;
@@ -238,7 +300,7 @@ export function ForYouControls({
   visibleCount: number;
   options: ForYouFilterOptions;
   onSelectMode: (mode: ForYouViewMode) => void;
-  onChangeVertical: (v: EhmCategory | "ALL") => void;
+  onChangeVertical: (v: string) => void;
   onChangeTier: (t: TierFilter) => void;
   onChangeSource: (s: string) => void;
   onChangeState: (st: string) => void;
@@ -246,10 +308,10 @@ export function ForYouControls({
   onViewAll: () => void;
   onOpenExport?: () => void;
 }) {
-  const defaultTier: TierFilter = viewMode === "for_today" ? "MUST_FILE" : "ALL";
+  const defaultTier: TierFilter = viewMode === "for_today" ? "RECOMMENDED" : "ALL";
   const hasActiveFilter =
     selectedVertical !== "ALL" ||
-    tierFilter !== defaultTier ||
+    (tierFilter !== defaultTier && !(viewMode === "for_today" && tierFilter === "MUST_FILE")) ||
     selectedSource !== "ALL" ||
     selectedState !== "ALL";
 
@@ -258,7 +320,9 @@ export function ForYouControls({
       ? "Must File"
       : tierFilter === "MAY_FILE"
         ? "May File"
-        : "matched";
+        : tierFilter === "RECOMMENDED"
+          ? "Recommended"
+          : "matched";
 
   return (
     <div className="mt-4 space-y-3">
@@ -327,11 +391,11 @@ export function ForYouControls({
         <select
           aria-label="Category / Vertical"
           value={selectedVertical}
-          onChange={(e) => onChangeVertical(e.target.value as EhmCategory | "ALL")}
+          onChange={(e) => onChangeVertical(e.target.value)}
           className="input !py-1.5 text-xs"
         >
           <option value="ALL">All Categories ({totalOpenCount})</option>
-          {[...EHM_CATEGORIES]
+          {[...(options.categories.length > 0 ? options.categories : [...EHM_CATEGORIES])]
             .sort((a, b) => a.localeCompare(b))
             .map((cat) => (
               <option key={cat} value={cat}>
@@ -347,6 +411,9 @@ export function ForYouControls({
           className="input !py-1.5 text-xs"
         >
           <option value="ALL">All Match Tiers ({totalOpenCount})</option>
+          <option value="RECOMMENDED">
+            Recommended ({mayThreshold}+) ({options.mustCount + options.mayCount})
+          </option>
           <option value="MUST_FILE">
             Must File ({mustThreshold}+) ({options.mustCount})
           </option>
@@ -416,8 +483,8 @@ export default function ForYou() {
   const [showSetup, setShowSetup] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const [viewMode, setViewMode] = useState<ForYouViewMode>("for_today");
-  const [selectedVertical, setSelectedVertical] = useState<EhmCategory | "ALL">("ALL");
-  const [tierFilter, setTierFilter] = useState<TierFilter>("MUST_FILE");
+  const [selectedVertical, setSelectedVertical] = useState<string>("ALL");
+  const [tierFilter, setTierFilter] = useState<TierFilter>("RECOMMENDED");
   const [selectedSource, setSelectedSource] = useState<string>("ALL");
   const [selectedState, setSelectedState] = useState<string>("ALL");
   const [showExportModal, setShowExportModal] = useState(false);
@@ -442,12 +509,12 @@ export default function ForYou() {
 
   const handleSelectMode = (nextMode: ForYouViewMode) => {
     setViewMode(nextMode);
-    setTierFilter(nextMode === "for_today" ? "MUST_FILE" : "ALL");
+    setTierFilter(nextMode === "for_today" ? "RECOMMENDED" : "ALL");
   };
 
   const handleReset = () => {
     setSelectedVertical("ALL");
-    setTierFilter(viewMode === "for_today" ? "MUST_FILE" : "ALL");
+    setTierFilter(viewMode === "for_today" ? "RECOMMENDED" : "ALL");
     setSelectedSource("ALL");
     setSelectedState("ALL");
   };
@@ -488,7 +555,7 @@ export default function ForYou() {
       <div className="mx-auto max-w-2xl px-4 py-10">
         <h1 className="text-xl font-bold text-ink-900">Opportunities for you</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-600">
-          Configure EHM Consultancy’s 10-pillar capability profile to rank opportunities locally (0–100 score).
+          Configure your active company’s 10-pillar capability profile to rank opportunities locally (0–100 score).
         </p>
         <ProfileForm />
       </div>
@@ -501,7 +568,7 @@ export default function ForYou() {
         <div>
           <h1 className="text-xl font-bold text-ink-900">Today’s opportunities for you</h1>
           <p className="mt-0.5 text-sm text-ink-500">
-            Ranked locally (0–100) across Domain (35), Financial (20), Experience (20), Compliance (15), and Geography/Ticket (10).
+            Matched for <strong className="font-semibold text-ink-800">{ws.profile.companyName || "Active Company"}</strong> (0–100) across Domain (35), Financial (20), Experience (20), Compliance (15), and Geography/Ticket (10).
           </p>
         </div>
         <button onClick={() => setShowSetup((v) => !v)} className="btn shrink-0">
@@ -619,7 +686,7 @@ export function MatchGroup({
   muted = false,
 }: {
   title: string;
-  items: { doc: TenderDoc; deep: DeepFitScoreResult; ev: ProfileVerdictResult; vertical: EhmCategory }[];
+  items: { doc: TenderDoc; deep: DeepFitScoreResult; ev: ProfileVerdictResult; vertical: string }[];
   emptyHint: string;
   muted?: boolean;
 }) {
