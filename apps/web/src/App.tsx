@@ -2,17 +2,17 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { TenderDoc } from "./lib/types";
 import { loadDataset } from "./lib/data";
-import { queryToParams } from "./lib/query";
 import { buildIndexAsync, type TenderIndex } from "./lib/search";
-import { updateWorkspace, useWorkspace } from "./lib/store";
+import { initWorkspace, updateWorkspace, useWorkspace } from "./lib/store";
+import { lockWorkspace, useAuth } from "./lib/auth";
 import { clearCompare, toggleCompare, useCompareIds } from "./lib/compare";
 import CommandPalette from "./components/CommandPalette";
 import AiPanel from "./components/AiPanel";
+import LockScreen from "./components/LockScreen";
 import { Buyers, WorldBankNotices } from "./pages/Market";
 import PrivateNotices from "./pages/PrivateNotices";
 import MapViewer from "./pages/MapViewer";
 import DocumentTools from "./pages/DocumentTools";
-import Home from "./pages/Home";
 import Discover from "./pages/Discover";
 import ForYou from "./pages/ForYou";
 import Saved from "./pages/Saved";
@@ -55,11 +55,23 @@ export default function App() {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const compareIds = useCompareIds();
   const ws = useWorkspace();
+  const auth = useAuth();
+  const isAuthenticated = typeof window === "undefined" || auth.status === "authenticated";
 
   const latestSyncedRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setDocs([]);
+      setIndex(null);
+      setError(null);
+      setLoading(false);
+      latestSyncedRef.current = null;
+      return;
+    }
     let active = true;
+    setLoading(true);
+    void initWorkspace(true);
     const refresh = () =>
       loadDataset()
         .then((d) => {
@@ -79,7 +91,7 @@ export default function App() {
 
     const checkSync = async () => {
       try {
-        const res = await fetch("/api/health", { cache: "no-store" });
+        const res = await fetch("/api/health", { cache: "no-store", credentials: "include" });
         if (!res.ok || !res.headers.get("content-type")?.includes("application/json")) return;
         const meta = (await res.json()) as { last_synced_at?: string | null };
         const cur = latestSyncedRef.current;
@@ -97,7 +109,7 @@ export default function App() {
       window.clearInterval(timer);
       window.removeEventListener("focus", checkSync);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   // Build the MiniSearch index after first paint, in yielding chunks, so a
   // ~25k-document dataset never blocks rendering or typing.
@@ -137,6 +149,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
+  if (typeof window !== "undefined" && auth.status === "checking") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 text-sm text-slate-500">
+        Verifying workspace access…
+      </div>
+    );
+  }
+
+  if (typeof window !== "undefined" && auth.status === "locked") {
+    return <LockScreen />;
+  }
+
   return (
     <DataContext.Provider value={ctx}>
       <div className="flex min-h-screen">
@@ -144,6 +168,29 @@ export default function App() {
         <aside className="hidden lg:flex w-56 shrink-0 flex-col border-r border-ink-200 bg-white">
           <Brand />
           <SidebarNav compareCount={compareIds.length} />
+          <div className="border-t border-ink-200 px-3 py-2.5">
+            <button
+              type="button"
+              onClick={() => void lockWorkspace()}
+              data-testid="lock-workspace-btn"
+              className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-3.5 w-3.5"
+              >
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              Lock Workspace
+            </button>
+          </div>
           <div className="border-t border-ink-200 p-3 text-[11px] leading-relaxed text-ink-400">
             Independent open-source project.
             <br />
@@ -168,7 +215,7 @@ export default function App() {
           )}
           <main className="min-w-0 flex-1 pb-20 lg:pb-6">
             <Routes>
-              <Route path="/" element={<Home />} />
+              <Route path="/" element={<Navigate to="/for-you" replace />} />
               <Route path="/discover" element={<Discover mode="all" />} />
               <Route path="/for-you" element={<ForYou />} />
               <Route path="/new" element={<Navigate to="/discover?newToday=1" replace />} />
@@ -197,8 +244,8 @@ export default function App() {
               <Route path="/sources" element={<SourcesPage />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/settings" element={<Settings />} />
-              <Route path="/home" element={<Navigate to="/" replace />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
+              <Route path="/home" element={<Navigate to="/for-you" replace />} />
+              <Route path="*" element={<Navigate to="/for-you" replace />} />
             </Routes>
           </main>
         </div>
@@ -234,11 +281,18 @@ export default function App() {
 function Brand() {
   return (
     <div className="border-b border-ink-200 px-4 py-4">
-      <NavLink to="/" className="block">
+      <NavLink to="/for-you" className="block">
         <div className="text-base font-bold tracking-tight text-ink-900">TenderIntellio</div>
       </NavLink>
     </div>
   );
+}
+
+function parseChipEntries(raw: string): string[] {
+  return raw
+    .split(/[,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; compareCount: number }) {
@@ -248,6 +302,21 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
   const urlQ = sp.get("q") ?? "";
   const [text, setText] = useState(urlQ);
 
+  const chips = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          sp
+            .getAll("kw")
+            .flatMap((s) => s.split(","))
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ),
+    [sp],
+  );
+  const matchOp: "AND" | "OR" = sp.get("op")?.toLowerCase() === "or" ? "OR" : "AND";
+
   useEffect(() => {
     setText(urlQ);
   }, [urlQ, loc.pathname]);
@@ -256,6 +325,46 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
     loc.pathname === "/discover" ||
     loc.pathname === "/closing-soon" ||
     loc.pathname === "/for-you";
+
+  const commitKeywordUrl = (nextChips: string[], nextQ: string, nextOp: "AND" | "OR") => {
+    const next = new URLSearchParams(isFilterableRoute ? sp : undefined);
+    next.delete("q");
+    next.delete("kw");
+    next.delete("op");
+    if (nextChips.length > 0) next.set("kw", nextChips.join(","));
+    if (nextQ.trim()) next.set("q", nextQ.trim());
+    if (nextOp === "OR") next.set("op", "or");
+    if (isFilterableRoute) {
+      setSp(next, { replace: true });
+    } else {
+      const target = next.toString() ? `/discover?${next.toString()}` : "/discover";
+      navigate(target);
+    }
+  };
+
+  const addKeywordChips = (rawInput: string) => {
+    const incoming = parseChipEntries(rawInput);
+    if (incoming.length === 0) return;
+    const seen = new Set(chips.map((c) => c.toLowerCase()));
+    const nextChips = [...chips];
+    for (const item of incoming) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        nextChips.push(item);
+      }
+    }
+    setText("");
+    commitKeywordUrl(nextChips, "", matchOp);
+  };
+
+  const removeChip = (chipToRemove: string) => {
+    const nextChips = chips.filter((c) => c.toLowerCase() !== chipToRemove.toLowerCase());
+    commitKeywordUrl(nextChips, text, matchOp);
+  };
+
+  const setOperator = (nextOp: "AND" | "OR") => {
+    commitKeywordUrl(chips, text, nextOp);
+  };
 
   const handleChange = (val: string) => {
     setText(val);
@@ -269,50 +378,138 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = text.trim();
-    if (loc.pathname === "/for-you") {
-      const next = new URLSearchParams(sp);
-      if (raw) next.set("q", raw);
-      else next.delete("q");
-      setSp(next, { replace: true });
+    if (raw) {
+      addKeywordChips(raw);
       return;
     }
-    if (loc.pathname === "/discover" || loc.pathname === "/closing-soon") {
-      setSp(queryToParams(raw, sp), { replace: true });
-      return;
+    if (!isFilterableRoute) {
+      navigate(chips.length > 0 ? `/discover?kw=${encodeURIComponent(chips.join(","))}` : "/discover");
     }
-    navigate(raw ? `/discover?${queryToParams(raw).toString()}` : "/discover");
   };
+
+  const showChipToolbar = chips.length > 0 || text.trim().length > 0;
 
   return (
     <header className="sticky top-0 z-20 border-b border-ink-200 bg-white/90 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5">
-        <form onSubmit={handleSubmit} role="search" className="relative flex w-full items-center">
-          <span aria-hidden className="pointer-events-none absolute left-3 text-ink-400">
-            ⌕
-          </span>
-          <input
-            type="search"
-            aria-label="Search tenders"
-            data-testid="global-search-input"
-            value={text}
-            onChange={(e) => handleChange(e.target.value)}
-            placeholder="Search tenders by keyword, authority, tender ID, or state…"
-            className="input w-full !pl-8 !pr-16"
-          />
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            title="Open quick command palette (/)"
-            aria-label="Open command palette"
-            className="absolute right-2 hidden rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 text-[10px] font-medium text-ink-500 hover:border-accent-300 hover:text-accent-700 sm:block"
+      <div className="mx-auto max-w-6xl space-y-2 px-4 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <form onSubmit={handleSubmit} role="search" className="relative flex w-full items-center gap-2">
+            <div className="relative flex-1">
+              <span aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400">
+                ⌕
+              </span>
+              <input
+                type="search"
+                aria-label="Search tenders"
+                data-testid="global-search-input"
+                value={text}
+                onChange={(e) => handleChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Backspace" && !text && chips.length > 0) {
+                    e.preventDefault();
+                    removeChip(chips[chips.length - 1]);
+                  }
+                }}
+                placeholder="Type keyword (e.g. tile) & press Enter or + Add keyword…"
+                className="input w-full !pl-8 !pr-16"
+              />
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                title="Open quick command palette (/)"
+                aria-label="Open command palette"
+                className="absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 text-[10px] font-medium text-ink-500 hover:border-accent-300 hover:text-accent-700 sm:block"
+              >
+                / · AI
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => addKeywordChips(text)}
+              disabled={!text.trim()}
+              data-testid="add-keyword-btn"
+              className="btn shrink-0 whitespace-nowrap !border-slate-300 !bg-slate-50 !py-1.5 text-xs font-semibold text-slate-800 hover:!bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              + Add keyword
+            </button>
+          </form>
+          {compareCount > 0 && (
+            <Link to="/compare" className="btn whitespace-nowrap">
+              Compare ({compareCount})
+            </Link>
+          )}
+        </div>
+
+        {showChipToolbar && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs"
+            data-testid="keyword-chips-bar"
           >
-            / · AI
-          </button>
-        </form>
-        {compareCount > 0 && (
-          <Link to="/compare" className="btn whitespace-nowrap">
-            Compare ({compareCount})
-          </Link>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {chips.map((chip) => (
+                <span
+                  key={chip}
+                  data-testid="search-keyword-chip"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-medium text-blue-800"
+                >
+                  <span>{chip}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeChip(chip)}
+                    aria-label={`Remove keyword ${chip}`}
+                    className="rounded-full px-1 text-blue-600 hover:bg-blue-100 hover:text-blue-950"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {chips.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setText("");
+                    commitKeywordUrl([], "", "AND");
+                  }}
+                  className="px-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                >
+                  Clear keywords
+                </button>
+              )}
+            </div>
+
+            <div
+              className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5"
+              role="group"
+              aria-label="Keyword match operator"
+            >
+              <button
+                type="button"
+                data-testid="match-mode-and"
+                onClick={() => setOperator("AND")}
+                aria-pressed={matchOp === "AND"}
+                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                  matchOp === "AND"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Match All (AND)
+              </button>
+              <button
+                type="button"
+                data-testid="match-mode-or"
+                onClick={() => setOperator("OR")}
+                aria-pressed={matchOp === "OR"}
+                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                  matchOp === "OR"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Match Any (OR)
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </header>

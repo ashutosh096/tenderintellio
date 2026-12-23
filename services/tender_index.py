@@ -80,6 +80,77 @@ def _extract_pdf_text(data_dir: Path, row: dict[str, Any]) -> str:
     return joined[:24000]
 
 
+def _root_variants(tok: str) -> list[str]:
+    """Return safe singular/plural root forms without character-substitution fuzziness."""
+    low = tok.strip().lower()
+    if not low or not low.isalpha() or len(low) <= 2:
+        return [low] if low else []
+    out = [low]
+    if re.search(r"(?:ches|shes|xes|zes|sses)$", low):
+        out.append(low[:-2])
+    elif low.endswith("ies") and len(low) >= 5:
+        out.append(low[:-3] + "y")
+    elif re.search(r"[^aeiou]y$", low) and len(low) >= 4:
+        out.append(low[:-1] + "ies")
+    elif low.endswith("s") and not re.search(r"(?:ss|is|us|ias)$", low) and len(low) >= 4:
+        out.append(low[:-1])
+    elif re.search(r"(?:ch|sh|x|z)$", low):
+        out.append(low + "es")
+    elif not low.endswith("s"):
+        out.append(low + "s")
+    return list(dict.fromkeys(v for v in out if v))
+
+
+def _compile_term_regex(term: str) -> re.Pattern[str]:
+    """Compile a case-insensitive whole-word boundary regex allowing only exact plural/root forms."""
+    clean = term.strip()
+    low = clean.lower()
+    if re.fullmatch(r"[a-z]+", low):
+        n = len(low)
+        if n <= 2:
+            pat = re.escape(low)
+        elif re.search(r"(?:ches|shes|xes|zes|sses)$", low):
+            pat = re.escape(low[:-2]) + r"(?:es)?"
+        elif low.endswith("ies") and n >= 5:
+            pat = re.escape(low[:-3]) + r"(?:y|ies)"
+        elif re.search(r"[^aeiou]y$", low) and n >= 4:
+            pat = re.escape(low[:-1]) + r"(?:y|ies)"
+        elif low.endswith("s") and not re.search(r"(?:ss|is|us|ias)$", low) and n >= 4:
+            pat = re.escape(low[:-1]) + r"s?"
+        elif re.search(r"(?:ch|sh|x|z)$", low):
+            pat = re.escape(low) + r"(?:es)?"
+        elif not low.endswith("s"):
+            pat = re.escape(low) + r"s?"
+        else:
+            pat = re.escape(low)
+        return re.compile(rf"\b{pat}\b", re.IGNORECASE)
+    escaped = re.escape(clean)
+    return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _compile_keyword_groups(q: str, keywords: list[str] | None = None) -> list[list[re.Pattern[str]]]:
+    """Build compiled regex groups for chips (`keywords`) or whitespace-split query `q`."""
+    groups: list[list[re.Pattern[str]]] = []
+    if keywords:
+        for chip in keywords:
+            parts = [p for p in re.split(r"\s+", chip.strip()) if p]
+            if parts:
+                groups.append([_compile_term_regex(p) for p in parts])
+    if q.strip():
+        for tok in q.strip().split():
+            if tok.strip():
+                groups.append([_compile_term_regex(tok.strip())])
+    return groups
+
+
+def _doc_matches_groups(text: str, groups: list[list[re.Pattern[str]]], match_mode: str) -> bool:
+    if not groups:
+        return True
+    if match_mode.upper() == "OR":
+        return any(all(rx.search(text) for rx in grp) for grp in groups)
+    return all(all(rx.search(text) for rx in grp) for grp in groups)
+
+
 def _fts_tokens(q: str) -> list[str]:
     return [tok for tok in re.findall(r"[A-Za-z0-9]{2,}", q.lower()) if tok not in {"and", "or", "not"}]
 
@@ -87,7 +158,7 @@ def _fts_tokens(q: str) -> list[str]:
 def _matched_fields_for_row(
     row: dict[str, Any],
     pdf_text: str,
-    terms: list[str],
+    regexes: list[re.Pattern[str]],
     phrase: str,
 ) -> list[str]:
     labels: list[str] = []
@@ -102,11 +173,12 @@ def _matched_fields_for_row(
         ("Keywords", " ".join(str(v) for v in (row.get("category"), row.get("ehm_category")) if v)),
         ("NIT PDF Text", pdf_text),
     ]
+    phrase_rx = _compile_term_regex(phrase) if phrase and len(phrase) >= 3 and " " not in phrase else None
     for label, txt in checks:
-        low = txt.lower()
-        if not low:
+        if not txt:
             continue
-        if (phrase and phrase in low) or any(t in low for t in terms):
+        low = txt.lower()
+        if (phrase_rx and phrase_rx.search(txt)) or (phrase and " " in phrase and phrase in low) or any(rx.search(txt) for rx in regexes):
             labels.append(label)
     return labels
 
@@ -306,6 +378,8 @@ class TenderIndexStore:
         self,
         *,
         q: str = "",
+        keywords: list[str] | None = None,
+        match_mode: str = "AND",
         state: str = "",
         portal: str = "",
         category: str = "",
@@ -356,52 +430,66 @@ class TenderIndexStore:
             params.extend([cat_val, cat_val, f"%{cat_val.lower()}%"])
 
         q_clean = q.strip()
-        tokens = _fts_tokens(q_clean)
-        terms_raw = [t.strip().lower() for t in q_clean.split() if t.strip()]
+        kw_list = [k.strip() for k in (keywords or []) if k and k.strip()]
+        op_norm = "OR" if str(match_mode).strip().upper() == "OR" else "AND"
+        regex_groups = _compile_keyword_groups(q_clean, kw_list)
+        all_regexes = [rx for grp in regex_groups for rx in grp]
+        raw_pieces = [*kw_list, *(q_clean.split() if q_clean else [])]
+        tokens = _fts_tokens(" ".join(raw_pieces))
         safe_offset = max(0, offset)
 
-        # FTS5 field-weighted multi-term search (title, id, ref, description, keywords, authority, state, source, NIT PDF)
-        if q_clean and tokens:
+        # FTS5 field-weighted search using exact root/plural terms (no fuzzy edits),
+        # verified with strict whole-word boundary matching. Never pads with OR when match_mode=AND.
+        if regex_groups:
             conn = self._connect()
             try:
+                rows: list[sqlite3.Row] = []
                 base_where = f"AND {' AND '.join(clauses)}" if clauses else ""
-                fts_and = " AND ".join(f'"{tok}"*' for tok in tokens)
-                fts_or = " OR ".join(f'"{tok}"*' for tok in tokens)
+                if tokens:
+                    group_fts: list[str] = []
+                    for piece in raw_pieces:
+                        ptoks = _fts_tokens(piece)
+                        if not ptoks:
+                            continue
+                        sub_clauses = []
+                        for tok in ptoks:
+                            variants = _root_variants(tok)
+                            if len(variants) > 1:
+                                sub_clauses.append("(" + " OR ".join(f'"{v}"' for v in variants) + ")")
+                            else:
+                                sub_clauses.append(f'"{variants[0]}"')
+                        group_fts.append("(" + " AND ".join(sub_clauses) + ")" if len(sub_clauses) > 1 else sub_clauses[0])
 
-                def _run_fts(match_expr: str) -> list[sqlite3.Row]:
-                    sql = (
-                        "SELECT t.raw_json, t.pdf_text, "
-                        "bm25(tenders_fts, 10.0, 12.0, 10.0, 5.0, 6.0, 4.0, 3.0, 2.5, 2.0, 1.5) AS fts_rank "
-                        "FROM tenders_fts JOIN tenders t ON t.id = tenders_fts.id "
-                        f"WHERE tenders_fts MATCH ? {base_where} "
-                        "ORDER BY fts_rank ASC LIMIT 500"
-                    )
-                    return conn.execute(sql, [match_expr, *params]).fetchall()
-
-                rows = _run_fts(fts_and)
-                relaxed = False
-                if not rows and len(tokens) >= 2:
-                    rows = _run_fts(fts_or)
-                    relaxed = bool(rows)
-
-                # Also catch exact substring / tender-ID hits missed by token boundaries
-                if not rows and terms_raw:
-                    like_clauses = list(clauses) + ["t.search_text LIKE ?" for _ in terms_raw]
-                    like_params = list(params) + [f"%{t}%" for t in terms_raw]
-                    like_where = f"WHERE {' AND '.join(like_clauses)}"
+                    if group_fts:
+                        joiner = " OR " if op_norm == "OR" else " AND "
+                        match_expr = joiner.join(group_fts)
+                        sql = (
+                            "SELECT t.raw_json, t.pdf_text, "
+                            "bm25(tenders_fts, 10.0, 12.0, 10.0, 5.0, 6.0, 4.0, 3.0, 2.5, 2.0, 1.5) AS fts_rank "
+                            "FROM tenders_fts JOIN tenders t ON t.id = tenders_fts.id "
+                            f"WHERE tenders_fts MATCH ? {base_where} "
+                            "ORDER BY fts_rank ASC LIMIT 500"
+                        )
+                        rows = conn.execute(sql, [match_expr, *params]).fetchall()
+                else:
+                    # Punctuation / short-code fallback (e.g. exact symbol/ID without >=2 alnum tokens)
+                    where_only = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                     rows = conn.execute(
-                        f"SELECT t.raw_json, t.pdf_text, -1.0 AS fts_rank FROM tenders t {like_where} LIMIT 500",
-                        like_params,
+                        f"SELECT t.raw_json, t.pdf_text, -1.0 AS fts_rank FROM tenders t {where_only} LIMIT 500",
+                        params,
                     ).fetchall()
             finally:
                 conn.close()
 
-            phrase = q_clean.lower()
+            phrase = " ".join(raw_pieces).lower()
             ranked_records: list[tuple[float, dict[str, Any]]] = []
             max_bm25 = max((abs(float(r[2])) for r in rows), default=1.0) or 1.0
             for r in rows:
                 item = json.loads(r[0])
                 pdf_txt = str(r[1] or "")
+                blob = f"{_search_blob(item)} {pdf_txt}".lower()
+                if not _doc_matches_groups(blob, regex_groups, op_norm):
+                    continue
                 raw_rel = abs(float(r[2])) / max_bm25
                 tid_val = str(item.get("tender_number") or "").lower()
                 ref_val = str(item.get("ref") or "").lower()
@@ -410,7 +498,7 @@ class TenderIndexStore:
                     raw_rel += 1.5
                 elif len(phrase) >= 4 and phrase in title_val:
                     raw_rel += 0.65
-                elif all(t in title_val for t in tokens):
+                elif all(rx.search(title_val) for rx in all_regexes):
                     raw_rel += 0.25
 
                 rel_norm = min(100.0, round(raw_rel * 55.0, 1))
@@ -423,7 +511,7 @@ class TenderIndexStore:
                     matched_kw = list(scored.get("matched_keywords") or [])
 
                 combined = round(0.65 * rel_norm + 0.35 * fit_score, 2) if scorer else rel_norm
-                matched_fields = _matched_fields_for_row(item, pdf_txt, terms_raw or tokens, phrase)
+                matched_fields = _matched_fields_for_row(item, pdf_txt, all_regexes, phrase)
                 item["_search_match"] = {
                     "relevance_score": rel_norm,
                     "fit_score": fit_score,
@@ -455,13 +543,9 @@ class TenderIndexStore:
                 "limit": eff_limit,
                 "offset": safe_offset,
                 "last_synced_at": last_synced_at,
-                "relaxed": relaxed,
+                "relaxed": False,
                 "items": sliced,
             }
-
-        for term in terms_raw:
-            clauses.append("t.search_text LIKE ?")
-            params.append(f"%{term}%")
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 

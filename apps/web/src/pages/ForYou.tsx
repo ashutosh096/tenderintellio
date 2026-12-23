@@ -4,8 +4,9 @@ import { ProfileFields } from "./Profile";
 import { useData } from "../App";
 import ExportModal from "../components/ExportModal";
 import { formatPortalLabel } from "../components/FilterBar";
+import { HighlightText } from "../components/HighlightText";
 import { exportTendersFile, type ExportTenderInput } from "../lib/excelExport";
-import { searchableText } from "../lib/search";
+import { buildHighlightRegex, compileKeywordGroups, searchableText, textMatchesGroups } from "../lib/search";
 import {
   classifyEhmCategory,
   computeDeepFitScore,
@@ -108,6 +109,8 @@ export function computeForYouMatches(
   profile: CompanyProfile | null,
   params: {
     searchQuery?: string;
+    keywordChips?: string[];
+    matchOp?: "AND" | "OR";
     viewMode?: ForYouViewMode;
     selectedVertical?: string;
     tierFilter?: TierFilter;
@@ -130,6 +133,8 @@ export function computeForYouMatches(
   }
 
   const searchQuery = (params.searchQuery ?? "").trim();
+  const keywordChips = params.keywordChips ?? [];
+  const matchOp = params.matchOp ?? "AND";
   const viewMode = params.viewMode ?? "for_today";
   const selectedVertical = params.selectedVertical ?? "ALL";
   const tierFilter = params.tierFilter ?? (viewMode === "for_today" ? "MUST_FILE" : "ALL");
@@ -138,11 +143,11 @@ export function computeForYouMatches(
   const autoHideExpired = params.autoHideExpired ?? true;
   const nowMs = params.nowMs ?? Date.now();
 
-  const queryTerms = searchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const keywordGroups = compileKeywordGroups(keywordChips, searchQuery);
   const matchesSearch = (d: TenderDoc, matchedKeywords: string[]) => {
-    if (queryTerms.length === 0) return true;
-    const hay = `${searchableText(d)} ${matchedKeywords.join(" ").toLowerCase()}`;
-    return queryTerms.every((t) => hay.includes(t));
+    if (keywordGroups.length === 0) return true;
+    const hay = `${searchableText(d)} ${matchedKeywords.join(" ")}`;
+    return textMatchesGroups(hay, keywordGroups, matchOp);
   };
 
   const isExpired = (d: TenderDoc) => isTenderClosed(d.status, d.closing_at, nowMs);
@@ -490,21 +495,60 @@ export default function ForYou() {
   const [showExportModal, setShowExportModal] = useState(false);
 
   const searchQuery = (sp.get("q") ?? "").trim();
+  const keywordChips = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          sp
+            .getAll("kw")
+            .flatMap((s) => s.split(","))
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ),
+    [sp],
+  );
+  const matchOp: "AND" | "OR" = sp.get("op")?.toLowerCase() === "or" ? "OR" : "AND";
+  const hasSearchFilter = Boolean(searchQuery || keywordChips.length > 0);
+  const searchDisplayLabel = [...keywordChips, ...(searchQuery ? [searchQuery] : [])].join(
+    matchOp === "OR" ? " OR " : " + ",
+  );
+  const highlightRx = useMemo(
+    () => buildHighlightRegex(keywordChips, searchQuery),
+    [keywordChips, searchQuery],
+  );
   const mustThreshold = ws.profile?.must_file_threshold ?? 80;
   const mayThreshold = ws.profile?.may_file_threshold ?? 60;
+  const effectiveTierFilter: TierFilter =
+    hasSearchFilter && tierFilter === "RECOMMENDED" ? "ALL" : tierFilter;
+  const effectiveViewMode: ForYouViewMode = hasSearchFilter ? "all" : viewMode;
 
   const { openAll, filteredOpen, visibleOpen, closedRanked, options } = useMemo(
     () =>
       computeForYouMatches(docs, ws.profile, {
         searchQuery,
-        viewMode,
+        keywordChips,
+        matchOp,
+        viewMode: effectiveViewMode,
         selectedVertical,
-        tierFilter,
+        tierFilter: effectiveTierFilter,
         selectedSource,
         selectedState,
         autoHideExpired: syncPrefs.autoHideExpired,
       }),
-    [docs, ws.profile, searchQuery, viewMode, selectedVertical, tierFilter, selectedSource, selectedState, syncPrefs.autoHideExpired],
+    [
+      docs,
+      ws.profile,
+      searchQuery,
+      keywordChips,
+      matchOp,
+      effectiveViewMode,
+      selectedVertical,
+      effectiveTierFilter,
+      selectedSource,
+      selectedState,
+      syncPrefs.autoHideExpired,
+    ],
   );
 
   const handleSelectMode = (nextMode: ForYouViewMode) => {
@@ -527,7 +571,9 @@ export default function ForYou() {
   const mustFileItems = visibleOpen.filter((x) => x.deep.recommendation_tier === "MUST_FILE");
   const mayFileItems = visibleOpen.filter((x) => x.deep.recommendation_tier === "MAY_FILE");
   const lowFitKeywordItems = visibleOpen.filter(
-    (x) => x.deep.recommendation_tier === "LOW_FIT" && x.deep.matched_keywords.length > 0,
+    (x) =>
+      x.deep.recommendation_tier === "LOW_FIT" &&
+      (x.deep.matched_keywords.length > 0 || hasSearchFilter),
   );
 
   const forYouExportItems: ExportTenderInput[] = useMemo(
@@ -582,16 +628,18 @@ export default function ForYou() {
         </div>
       )}
 
-      {searchQuery && (
-        <div className="mt-3 flex items-center gap-2 text-xs text-ink-600">
+      {hasSearchFilter && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-600">
           <span className="rounded-full border border-accent-200 bg-accent-50 px-2.5 py-1 font-medium text-accent-800">
-            Filtered by: “{searchQuery}”
+            Filtered by: “{searchDisplayLabel}” ({matchOp === "OR" ? "Match Any" : "Match All"})
           </span>
           <button
             type="button"
             onClick={() => {
               const next = new URLSearchParams(sp);
               next.delete("q");
+              next.delete("kw");
+              next.delete("op");
               setSp(next, { replace: true });
             }}
             className="font-medium text-accent-600 hover:underline"
@@ -602,9 +650,9 @@ export default function ForYou() {
       )}
 
       <ForYouControls
-        viewMode={viewMode}
+        viewMode={effectiveViewMode}
         selectedVertical={selectedVertical}
-        tierFilter={tierFilter}
+        tierFilter={effectiveTierFilter}
         selectedSource={selectedSource}
         selectedState={selectedState}
         mustThreshold={mustThreshold}
@@ -623,29 +671,57 @@ export default function ForYou() {
         onOpenExport={() => setShowExportModal(true)}
       />
 
-      <MatchGroup
-        title={`Must File (${mustThreshold}+) — ${mustFileItems.length}`}
-        items={mustFileItems}
-        emptyHint={
-          mayFileItems.length === 0 && lowFitKeywordItems.length === 0
-            ? "No tenders currently match these filters — try clicking Reset or adjusting your keywords in Profile."
-            : ""
-        }
-      />
-      <MatchGroup title={`May File (${mayThreshold}–${mustThreshold - 1}) — ${mayFileItems.length}`} items={mayFileItems} emptyHint="" />
-      {tierFilter === "ALL" && (
-        <MatchGroup
-          title={`Other keyword matches (< ${mayThreshold}) — ${lowFitKeywordItems.length}`}
-          items={lowFitKeywordItems}
-          emptyHint=""
-        />
+      {hasSearchFilter && visibleOpen.length === 0 && closedRanked.length === 0 ? (
+        <div className="mt-4 card p-6 text-center" data-testid="search-empty-state">
+          <p className="text-sm font-semibold text-ink-900">
+            No matching tenders found in your connected sources for &apos;{searchDisplayLabel}&apos;.
+          </p>
+          <p className="mt-1 text-xs text-ink-500">
+            Try another keyword, remove a keyword chip, or switch to Match Any (OR).
+          </p>
+        </div>
+      ) : (
+        <>
+          <MatchGroup
+            title={`Must File (${mustThreshold}+) — ${mustFileItems.length}`}
+            items={mustFileItems}
+            highlightRx={highlightRx}
+            emptyHint={
+              mayFileItems.length === 0 && lowFitKeywordItems.length === 0
+                ? "No tenders currently match these filters — try clicking Reset or adjusting your keywords in Profile."
+                : ""
+            }
+          />
+          <MatchGroup
+            title={`May File (${mayThreshold}–${mustThreshold - 1}) — ${mayFileItems.length}`}
+            items={mayFileItems}
+            highlightRx={highlightRx}
+            emptyHint=""
+          />
+          {effectiveTierFilter === "ALL" && (
+            <MatchGroup
+              title={`Other keyword matches (< ${mayThreshold}) — ${lowFitKeywordItems.length}`}
+              items={lowFitKeywordItems}
+              highlightRx={highlightRx}
+              emptyHint=""
+            />
+          )}
+        </>
       )}
       {closedRanked.length > 0 && (
         <div className="mt-5">
           <button onClick={() => setShowClosed((v) => !v)} className="btn text-xs">
             {showClosed ? "Hide expired/closed matches" : `Show ${closedRanked.length} expired/closed matches`}
           </button>
-          {showClosed && <MatchGroup title={`${closedRanked.length} expired / closed matches`} items={closedRanked} emptyHint="" muted />}
+          {showClosed && (
+            <MatchGroup
+              title={`${closedRanked.length} expired / closed matches`}
+              items={closedRanked}
+              highlightRx={highlightRx}
+              emptyHint=""
+              muted
+            />
+          )}
         </div>
       )}
 
@@ -684,11 +760,13 @@ export function MatchGroup({
   items,
   emptyHint,
   muted = false,
+  highlightRx = null,
 }: {
   title: string;
   items: { doc: TenderDoc; deep: DeepFitScoreResult; ev: ProfileVerdictResult; vertical: string }[];
   emptyHint: string;
   muted?: boolean;
+  highlightRx?: RegExp | null;
 }) {
   if (items.length === 0) {
     return emptyHint ? <p className="mt-4 card p-3 text-sm text-ink-400">{emptyHint}</p> : null;
@@ -711,7 +789,7 @@ export function MatchGroup({
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-semibold text-slate-900 group-hover:text-blue-700">
-                        {cleanTenderTitle(doc.title, doc.id)}
+                        <HighlightText text={cleanTenderTitle(doc.title, doc.id)} highlightRx={highlightRx} />
                       </span>
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${badge.cls}`}>
                         {badge.label}
@@ -731,7 +809,7 @@ export function MatchGroup({
                       )}
                     </span>
                     <span className="mt-1 block text-xs text-ink-500">
-                      {doc.authority}
+                      <HighlightText text={doc.authority ?? ""} highlightRx={highlightRx} />
                       {doc.state ? ` · ${doc.state}` : ""}
                       {doc.value != null ? ` · ${formatINRCompact(doc.value)}` : ""}
                       {" · "}

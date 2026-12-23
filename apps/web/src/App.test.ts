@@ -23,6 +23,7 @@ import {
   parseKeywordInput,
 } from "./pages/Profile";
 import Settings from "./pages/Settings";
+import LockScreen from "./components/LockScreen";
 
 describe("Sidebar navigation & EHM profile persistence", () => {
   afterEach(() => {
@@ -166,5 +167,17 @@ describe("Sidebar navigation & EHM profile persistence", () => {
     );
     expect(emptyStarredHtml).toContain("No starred tenders yet");
     expect(emptyStarredHtml).toContain("Export Excel (.xlsx)");
+  });
+
+  it("renders TenderIntellio password LockScreen with input, visibility toggle, and inline error", () => {
+    const html = renderToStaticMarkup(
+      createElement(LockScreen, { initialError: "Incorrect password. Please try again." }),
+    );
+    expect(html).toContain("TenderIntellio");
+    expect(html).toContain("This workspace is password protected. Enter access password to continue.");
+    expect(html).toContain('data-testid="lock-password-input"');
+    expect(html).toContain('data-testid="toggle-password-visibility"');
+    expect(html).toContain("Incorrect password. Please try again.");
+    expect(html).toContain("Unlock Workspace");
   });
 });

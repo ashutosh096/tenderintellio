@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import mimetypes
+import os
+import posixpath
 import re
+import secrets
+import threading
+import time
 from datetime import datetime, timezone
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -46,12 +54,44 @@ _PDF_RE = re.compile(r"^/api/tenders/([^/]+)/pdf/?$")
 _BID_ITEM_RE = re.compile(r"^/api/bids/([^/]+)/?$")
 _PROFILE_ITEM_RE = re.compile(r"^/api/profiles/([^/]+)/?$")
 
+_SESSION_COOKIE_NAME = "tenderintellio_session"
+_SESSION_TTL_SECONDS = 4 * 3600
+_RATE_WINDOW_SECONDS = 5 * 60
+_MAX_FAILED_ATTEMPTS = 10
+_PROCESS_SESSION_SECRET = secrets.token_bytes(32)
 
-def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
+
+def _norm_path(raw_path: str) -> str:
+    clean = re.sub(r"/+", "/", unquote(raw_path or "/"))
+    normed = posixpath.normpath(clean)
+    return "/" if normed in (".", "/") else (normed + ("/" if clean.endswith("/") and len(normed) > 1 else ""))
+
+
+def make_handler(*, root: Path, data_dir: Path, require_auth: bool = True) -> type[BaseHTTPRequestHandler]:
     """Create a request handler bound to the workspace root and data directory."""
     index_store = TenderIndexStore(root=root, data_dir=data_dir)
     public_dir = (root / "apps" / "web" / "public").resolve()
     dist_dir = (root / "apps" / "web" / "dist").resolve()
+    auth_secret_env = os.getenv("APP_SESSION_SECRET")
+    signing_secret = auth_secret_env.encode("utf-8") if auth_secret_env else _PROCESS_SESSION_SECRET
+    rate_lock = threading.Lock()
+    failed_attempts: dict[str, list[float]] = {}
+
+    def _sign_session_token(expires_at: int) -> str:
+        payload = str(expires_at)
+        sig = hmac.new(signing_secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{payload}.{sig}"
+
+    def _verify_session_token(token: str) -> bool:
+        if not token or "." not in token:
+            return False
+        exp_str, sig_hex = token.split(".", 1)
+        if not exp_str.isdigit():
+            return False
+        expected_sig = hmac.new(signing_secret, exp_str.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig_hex, expected_sig):
+            return False
+        return int(exp_str) > int(time.time())
 
     def _guess_mime(file_path: Path) -> str:
         if file_path.name.endswith(".json.gz"):
@@ -70,15 +110,58 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
     class AIHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _client_ip(self) -> str:
+            fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            return fwd or (self.client_address[0] if self.client_address else "unknown")
+
+        def _is_authenticated(self) -> bool:
+            if not require_auth:
+                return True
+            cookie_hdr = self.headers.get("Cookie") or ""
+            if not cookie_hdr:
+                return False
+            c: SimpleCookie = SimpleCookie()
+            try:
+                c.load(cookie_hdr)
+            except Exception:  # noqa: BLE001
+                return False
+            morsel = c.get(_SESSION_COOKIE_NAME)
+            if morsel is None:
+                return False
+            return _verify_session_token(morsel.value)
+
+        def _require_auth(self) -> bool:
+            if self._is_authenticated():
+                return True
+            self._send_json(401, {"error": "Authentication required", "authenticated": False})
+            return False
+
+        def _send_cors_headers(self) -> None:
+            origin = self.headers.get("Origin")
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Vary", "Origin")
+            else:
+                self.send_header("Access-Control-Allow-Origin", "*")
+
+        def _send_json(
+            self,
+            status: int,
+            payload: Any,
+            *,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            for hk, hv in (extra_headers or []):
+                self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -92,7 +175,7 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", "no-cache")
             else:
                 self.send_header("Cache-Control", "public, max-age=3600")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
 
@@ -111,13 +194,15 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(204)
             self.send_header("Content-Length", "0")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            if not self._require_auth():
+                return
+            path = _norm_path(urlparse(self.path).path)
             m_bid = _BID_ITEM_RE.match(path)
             if m_bid:
                 bid_id = unquote(m_bid.group(1))
@@ -134,7 +219,10 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            path = parsed.path
+            path = _norm_path(parsed.path)
+            if path in ("/api/auth/status", "/api/auth/status/"):
+                self._send_json(200, {"authenticated": self._is_authenticated()})
+                return
             if path in ("/api/health", "/health"):
                 llm = active_llm_provider(root)
                 total_tenders, last_synced_at, index_mtime = index_store.ensure_fresh()
@@ -150,6 +238,10 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+            # Protect ALL /api/* endpoints and ALL /data/* static datasets/PDFs/shards
+            if path.startswith("/api/") or path == "/data" or path.startswith("/data/"):
+                if not self._require_auth():
+                    return
             if path in ("/api/tenders", "/api/tenders/", "/api/search", "/api/search/"):
                 qs = parse_qs(parsed.query)
                 limit_raw = (qs.get("limit") or [None])[0]
@@ -161,9 +253,13 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
                     self._send_json(400, {"error": "Invalid pagination parameter"})
                     return
                 q_str = (qs.get("q") or [""])[0]
-                active_prof = load_ehm_profile(data_dir) if q_str.strip() else None
+                kw_chips = [k.strip() for raw_k in qs.get("kw", []) for k in raw_k.split(",") if k.strip()]
+                match_mode = (qs.get("op") or qs.get("match") or ["AND"])[0]
+                active_prof = load_ehm_profile(data_dir) if (q_str.strip() or kw_chips) else None
                 res = index_store.query_tenders(
                     q=q_str,
+                    keywords=kw_chips or None,
+                    match_mode=match_mode,
                     state=(qs.get("state") or [""])[0],
                     portal=(qs.get("portal") or qs.get("source") or [""])[0],
                     category=(qs.get("category") or [""])[0],
@@ -316,7 +412,67 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            path = _norm_path(urlparse(self.path).path)
+            if path in ("/api/auth/unlock", "/api/auth/unlock/"):
+                ip = self._client_ip()
+                now_ts = time.time()
+                with rate_lock:
+                    recent = [ts for ts in failed_attempts.get(ip, []) if now_ts - ts < _RATE_WINDOW_SECONDS]
+                    failed_attempts[ip] = recent
+                    if len(recent) >= _MAX_FAILED_ATTEMPTS:
+                        self._send_json(
+                            429,
+                            {
+                                "authenticated": False,
+                                "error": "Too many failed attempts. Please wait 5 minutes and try again.",
+                            },
+                        )
+                        return
+
+                try:
+                    body = self._read_json_body()
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(400, {"error": f"Invalid auth payload: {exc}", "authenticated": False})
+                    return
+
+                submitted = str(body.get("password") or "")
+                expected = os.getenv("APP_ACCESS_PASSWORD", "EHM@123")
+                if not hmac.compare_digest(submitted.encode("utf-8"), expected.encode("utf-8")):
+                    with rate_lock:
+                        recent = [ts for ts in failed_attempts.get(ip, []) if now_ts - ts < _RATE_WINDOW_SECONDS]
+                        recent.append(now_ts)
+                        failed_attempts[ip] = recent
+                    self._send_json(
+                        401,
+                        {"authenticated": False, "error": "Incorrect password. Please try again."},
+                    )
+                    return
+
+                with rate_lock:
+                    failed_attempts.pop(ip, None)
+                exp_ts = int(now_ts) + _SESSION_TTL_SECONDS
+                token = _sign_session_token(exp_ts)
+                # Session cookie ONLY (no Max-Age / Expires) so closing the browser terminates the session.
+                cookie_val = f"{_SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax"
+                self._send_json(
+                    200,
+                    {"authenticated": True},
+                    extra_headers=[("Set-Cookie", cookie_val)],
+                )
+                return
+
+            if path in ("/api/auth/logout", "/api/auth/logout/"):
+                clear_cookie = f"{_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                self._send_json(
+                    200,
+                    {"authenticated": False},
+                    extra_headers=[("Set-Cookie", clear_cookie)],
+                )
+                return
+
+            if not self._require_auth():
+                return
+
             if path in ("/api/profile", "/api/profile/"):
                 try:
                     body = self._read_json_body()
@@ -469,12 +625,19 @@ def make_handler(*, root: Path, data_dir: Path) -> type[BaseHTTPRequestHandler]:
     return AIHandler
 
 
-def create_server(*, host: str = "0.0.0.0", port: int = 8000, root: Path, data_dir: Path) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(root=root, data_dir=data_dir))
+def create_server(
+    *,
+    host: str = "0.0.0.0",
+    port: int = 8000,
+    root: Path,
+    data_dir: Path,
+    require_auth: bool = True,
+) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(root=root, data_dir=data_dir, require_auth=require_auth))
 
 
-def serve(*, host: str = "0.0.0.0", port: int = 8000, root: Path, data_dir: Path) -> None:
-    server = create_server(host=host, port=port, root=root, data_dir=data_dir)
+def serve(*, host: str = "0.0.0.0", port: int = 8000, root: Path, data_dir: Path, require_auth: bool = True) -> None:
+    server = create_server(host=host, port=port, root=root, data_dir=data_dir, require_auth=require_auth)
     log.info("OpenTender local AI API listening on http://%s:%s", host, port)
     try:
         server.serve_forever()

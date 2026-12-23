@@ -13,7 +13,7 @@ import {
 import { parseQuery, stateKey } from "../lib/nlq";
 import { mergeParsed, runQuery } from "../lib/query";
 import { computeDeepFitScore } from "../lib/match";
-import { matchedFieldsForDoc } from "../lib/search";
+import { buildHighlightRegex, matchedFieldsForDoc } from "../lib/search";
 import { isRecentlyDiscovered, isTenderClosed } from "../lib/format";
 import ExportModal from "./ExportModal";
 import FilterBar from "./FilterBar";
@@ -119,20 +119,35 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
 
   const filters = useMemo(() => {
     const f = filtersFromSearchParams(sp);
-    return mergeParsed(f, parseQuery(f.keywords ?? "")) as Filters;
+    const parsed = parseQuery(f.keywords ?? "");
+    return mergeParsed(f, parsed) as Filters;
   }, [sp]);
 
   const rawQuery = (sp.get("q") ?? "").trim();
+  const keywordChips = filters.keywordChips ?? [];
+  const matchOp = filters.matchOp ?? "AND";
+  const hasKeywordFilter = Boolean(rawQuery || filters.keywords.trim() || keywordChips.length > 0);
+  const searchDisplayLabel = [...keywordChips, ...(rawQuery ? [rawQuery] : [])].join(matchOp === "OR" ? " OR " : " + ");
+  const highlightRx = useMemo(
+    () => buildHighlightRegex(keywordChips, filters.keywords || rawQuery),
+    [keywordChips, filters.keywords, rawQuery],
+  );
 
   useEffect(() => {
-    if (!rawQuery || typeof window === "undefined") {
+    if ((!rawQuery && keywordChips.length === 0) || typeof window === "undefined") {
       setRemoteHits(null);
       return;
     }
     const ctrl = new AbortController();
+    const requestSig = JSON.stringify({ rawQuery, keywordChips, matchOp });
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/tenders?q=${encodeURIComponent(rawQuery)}&limit=100`, {
+        const apiParams = new URLSearchParams();
+        if (rawQuery) apiParams.set("q", rawQuery);
+        if (keywordChips.length > 0) apiParams.set("kw", keywordChips.join(","));
+        apiParams.set("op", matchOp);
+        apiParams.set("limit", "100");
+        const res = await fetch(`/api/tenders?${apiParams.toString()}`, {
           signal: ctrl.signal,
         });
         if (!res.ok) return;
@@ -143,7 +158,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
           relaxed?: boolean;
         };
         if (!ctrl.signal.aborted && Array.isArray(payload.items)) {
-          setRemoteHits({ query: rawQuery, items: payload.items, relaxed: Boolean(payload.relaxed) });
+          setRemoteHits({ query: requestSig, items: payload.items, relaxed: false });
         }
       } catch {
         /* fallback cleanly to local MiniSearch index */
@@ -153,7 +168,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [rawQuery]);
+  }, [rawQuery, keywordChips, matchOp]);
 
   const summaryStats = useMemo(() => computeDiscoverSummary(docs), [docs]);
 
@@ -180,7 +195,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   }, [scoped]);
 
   const effectiveSort: Filters["sort"] =
-    filters.sort ?? (filters.keywords.trim() || rawQuery ? "relevance" : "closing");
+    filters.sort ?? (hasKeywordFilter ? "relevance" : "closing");
 
   const effectiveFilters = useMemo(
     () => ({
@@ -193,11 +208,11 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   const { results, relaxed, hiddenUnknownValue, indexed, searchMetaById } = useMemo(() => {
     const r = runQuery(scoped, effectiveFilters, { index, byId });
     const metaMap = new Map<string, SearchMatchHint>();
-    const activeBackend = remoteHits && remoteHits.query === rawQuery ? remoteHits : null;
+    const requestSig = JSON.stringify({ rawQuery, keywordChips, matchOp });
+    const activeBackend = remoteHits && remoteHits.query === requestSig ? remoteHits : null;
 
     let baseDocs = r.docs;
-    let isRelaxed = r.relaxed;
-    if (activeBackend && activeBackend.items.length > 0 && rawQuery) {
+    if (activeBackend && hasKeywordFilter) {
       const merged: TenderDoc[] = [];
       const seen = new Set<string>();
       const localAllowedIds = new Set(scoped.map((d) => d.id));
@@ -220,8 +235,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
         if (!seen.has(d.id)) merged.push(d);
       }
       baseDocs = merged;
-      isRelaxed = Boolean(activeBackend.relaxed) || r.relaxed;
-    } else if (filters.keywords.trim() && effectiveSort === "relevance") {
+    } else if (hasKeywordFilter && effectiveSort === "relevance") {
       // Blend client text rank (65%) + active profile fit score (35%) when backend search isn't active
       const prof = ws.profile;
       const total = Math.max(1, baseDocs.length);
@@ -230,7 +244,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
           const textScore = ((total - idx) / total) * 100;
           const fit = prof ? computeDeepFitScore(d, prof) : null;
           metaMap.set(d.id, {
-            matched_fields: matchedFieldsForDoc(d, rawQuery || filters.keywords),
+            matched_fields: matchedFieldsForDoc(d, rawQuery || filters.keywords, keywordChips),
             matched_keywords: fit?.matched_keywords.slice(0, 4) ?? [],
           });
           const blended = fit ? 0.65 * textScore + 0.35 * fit.fit_score : textScore;
@@ -241,7 +255,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
     }
 
     const sorted =
-      effectiveSort === "closing" && !filters.keywords.trim() && !rawQuery
+      effectiveSort === "closing" && !hasKeywordFilter
         ? sortDocs(baseDocs, "closing")
         : effectiveSort !== "relevance"
           ? sortDocs(baseDocs, effectiveSort)
@@ -249,12 +263,12 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
 
     return {
       results: sorted,
-      relaxed: isRelaxed,
+      relaxed: false,
       hiddenUnknownValue: r.hiddenUnknownValue,
       indexed: r.indexed || Boolean(activeBackend),
       searchMetaById: metaMap,
     };
-  }, [scoped, effectiveFilters, effectiveSort, filters, rawQuery, remoteHits, index, byId, ws.profile, syncPrefs.autoHideExpired]);
+  }, [scoped, effectiveFilters, effectiveSort, filters, rawQuery, keywordChips, matchOp, hasKeywordFilter, remoteHits, index, byId, ws.profile, syncPrefs.autoHideExpired]);
 
   const stateKnown = useMemo(() => {
     const keys = new Set(docs.map((d) => stateKey(d.state)).filter(Boolean));
@@ -286,7 +300,19 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   };
 
   const resetAll = () => {
-    navigate(filters.keywords ? `?q=${encodeURIComponent(filters.keywords)}` : "?");
+    const next = new URLSearchParams();
+    if (filters.keywords) next.set("q", filters.keywords);
+    if (keywordChips.length > 0) next.set("kw", keywordChips.join(","));
+    if (matchOp === "OR") next.set("op", "or");
+    navigate(next.toString() ? `?${next.toString()}` : "?");
+  };
+
+  const clearKeywords = () => {
+    const next = new URLSearchParams(sp);
+    next.delete("q");
+    next.delete("kw");
+    next.delete("op");
+    navigate(next.toString() ? `?${next.toString()}` : "?");
   };
 
   const setUnknown = (include: boolean) =>
@@ -351,13 +377,13 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <p className="text-sm text-ink-600" role="status" data-testid="opportunities-count">
           <b className="text-ink-900">{results.length.toLocaleString("en-IN")}</b> active tenders found
-          {filters.keywords ? <> for “{filters.keywords}”</> : null}
+          {searchDisplayLabel ? <> for “{searchDisplayLabel}”</> : null}
           {relaxed && (
             <span className="ml-2 text-xs text-accent-600">
               · closest matches
             </span>
           )}
-          {filters.keywords && !indexed && (
+          {hasKeywordFilter && !indexed && (
             <span className="ml-2 text-xs text-ink-400">· loading index…</span>
           )}
         </p>
@@ -438,6 +464,8 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
           datasetEmpty={docs.length === 0}
           scopedEmpty={scoped.length === 0}
           mode={mode}
+          searchQuery={hasKeywordFilter ? searchDisplayLabel : ""}
+          onClearSearch={clearKeywords}
           state={filters.state}
           stateKnown={filters.state ? stateKnown.has(filters.state) : true}
           anyState={stateKnown.any}
@@ -450,7 +478,8 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
               doc={doc}
               isNew={isFresh(doc)}
               bookmarked={Boolean(ws.bookmarks[doc.id])}
-              searchMatch={rawQuery ? searchMetaById.get(doc.id) : undefined}
+              searchMatch={hasKeywordFilter ? searchMetaById.get(doc.id) : undefined}
+              highlightRx={highlightRx}
               onToggleBookmark={() => toggleBookmark(doc.id)}
             />
           ))}
@@ -464,7 +493,8 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
               variant="discover"
               isNew={isFresh(doc)}
               bookmarked={Boolean(ws.bookmarks[doc.id])}
-              searchMatch={rawQuery ? searchMetaById.get(doc.id) : undefined}
+              searchMatch={hasKeywordFilter ? searchMetaById.get(doc.id) : undefined}
+              highlightRx={highlightRx}
               onToggleBookmark={() => toggleBookmark(doc.id)}
             />
           ))}
@@ -506,6 +536,8 @@ function NoResults({
   datasetEmpty,
   scopedEmpty,
   mode,
+  searchQuery,
+  onClearSearch,
   state,
   stateKnown,
   anyState,
@@ -514,12 +546,31 @@ function NoResults({
   datasetEmpty: boolean;
   scopedEmpty: boolean;
   mode: ResultsMode;
+  searchQuery?: string;
+  onClearSearch?: () => void;
   state?: string;
   stateKnown: boolean;
   anyState: boolean;
 }) {
   if (error) return <EmptyState title="Tender data could not be loaded" hint={error} />;
   if (datasetEmpty) return <EmptyState title="No tender dataset published yet" hint="The daily ingestion has not produced data for this site yet." />;
+  if (searchQuery) {
+    return (
+      <div className="card p-6 text-center" data-testid="search-empty-state">
+        <p className="text-sm font-semibold text-ink-900">
+          No matching tenders found in your connected sources for &apos;{searchQuery}&apos;.
+        </p>
+        <p className="mt-1 text-xs text-ink-500">
+          Try another keyword, remove a keyword chip, or switch to Match Any (OR).
+        </p>
+        {onClearSearch && (
+          <button type="button" onClick={onClearSearch} className="btn mt-3 text-xs">
+            Clear search
+          </button>
+        )}
+      </div>
+    );
+  }
   if (state && state !== "Central / Pan-India" && !stateKnown) {
     return (
       <EmptyState

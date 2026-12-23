@@ -362,4 +362,103 @@ describe("Discover horizontal row layout & single global search bar", () => {
       "Water & Environmental Management",
     ]);
   });
+
+  it("enforces whole-word boundary matching (tiles never matches tires or textiles), AND/OR chips, and / -> /for-you redirect", async () => {
+    const { buildIndex, searchHits } = await import("../lib/search");
+    const { runQuery } = await import("../lib/query");
+    const { filtersFromSearchParams } = await import("../lib/filters");
+
+    const precisionDocs: TenderDoc[] = [
+      {
+        ...sampleDocs[0],
+        id: "tile-a",
+        title: "Supply and Laying of Ceramic Wall Tiles with Flooring",
+        description: "Ceramic glazed tile and flooring specification",
+        tender_number: "TILE-100",
+        ref: "REF-TILE-100",
+      },
+      {
+        ...sampleDocs[0],
+        id: "tile-b",
+        title: "Providing Vitrified Floor Tile in Office Complex",
+        description: "Vitrified tile work",
+        tender_number: "TILE-200",
+        ref: "REF-TILE-200",
+      },
+      {
+        ...sampleDocs[0],
+        id: "tire-bad",
+        title: "Purchase of Tires and Tubes for Trucks",
+        description: "Heavy vehicle tire replacement",
+        tender_number: "TIRE-300",
+        ref: "REF-TIRE-300",
+      },
+      {
+        ...sampleDocs[0],
+        id: "textile-bad",
+        title: "Procurement of Textile Uniforms",
+        description: "Cotton textiles bulk supply",
+        tender_number: "TEX-400",
+        ref: "REF-TEX-400",
+      },
+    ];
+
+    const idx = buildIndex(precisionDocs);
+    const byId = new Map(precisionDocs.map((d) => [d.id, d]));
+
+    const tilesHits = searchHits(idx, byId, "tiles", "AND").map((h) => h.doc.id);
+    expect(tilesHits).toContain("tile-a");
+    expect(tilesHits).toContain("tile-b");
+    expect(tilesHits).not.toContain("tire-bad");
+    expect(tilesHits).not.toContain("textile-bad");
+
+    // Non-existent query returns 0 without fallback padding
+    const noneRes = runQuery(
+      precisionDocs,
+      filtersFromSearchParams(new URLSearchParams("q=xyznonexistent")),
+      { index: idx, byId },
+    );
+    expect(noneRes.docs).toEqual([]);
+    expect(noneRes.relaxed).toBe(false);
+
+    // Multi-keyword chips in AND vs OR modes
+    const andRes = runQuery(
+      precisionDocs,
+      filtersFromSearchParams(new URLSearchParams("kw=tile,flooring")),
+      { index: idx, byId },
+    );
+    expect(andRes.docs.map((d) => d.id)).toEqual(["tile-a"]);
+
+    const orRes = runQuery(
+      precisionDocs,
+      filtersFromSearchParams(new URLSearchParams("kw=tile,tires&op=or")),
+      { index: idx, byId },
+    );
+    expect(orRes.docs.map((d) => d.id).sort()).toEqual(["tile-a", "tile-b", "tire-bad"]);
+
+    // ForYou keyword search respects strict word-boundary AND/OR
+    const fyRes = computeForYouMatches(precisionDocs, DEFAULT_EHM_PROFILE, {
+      keywordChips: ["tile", "flooring"],
+      matchOp: "AND",
+      viewMode: "all",
+      tierFilter: "ALL",
+      autoHideExpired: false,
+    });
+    expect(fyRes.visibleOpen.map((x) => x.doc.id)).toEqual(["tile-a"]);
+
+    // Legacy Home briefing never renders on /
+    const rootHtml = renderToStaticMarkup(
+      createElement(MemoryRouter, { initialEntries: ["/"] }, createElement(App)),
+    );
+    expect(rootHtml).not.toContain("Today’s briefing");
+    expect(rootHtml).not.toContain("04 Oct 2026");
+
+    // App shell renders + Add keyword button and chip bar when kw is active
+    const chipAppHtml = renderToStaticMarkup(
+      createElement(MemoryRouter, { initialEntries: ["/discover?kw=tile,flooring&op=or"] }, createElement(App)),
+    );
+    expect(chipAppHtml).toContain('data-testid="add-keyword-btn"');
+    expect(chipAppHtml).toContain('data-testid="keyword-chips-bar"');
+    expect(chipAppHtml).toContain("Match Any (OR)");
+  });
 });

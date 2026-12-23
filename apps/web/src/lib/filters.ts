@@ -1,6 +1,6 @@
 import { stateKey, type ParsedQuery } from "./nlq";
 import { classifyEhmCategory } from "./match";
-import { searchableText } from "./search";
+import { compileKeywordGroups, docMatchesKeywordGroups, searchableText } from "./search";
 import { effectiveTenderStatus, istMonthEnd } from "./format";
 import type { TenderDoc } from "./types";
 
@@ -54,6 +54,8 @@ export function classifyMarketCategory(d: TenderDoc): MarketCategory {
 }
 
 export interface Filters extends ParsedQuery {
+  keywordChips?: string[];
+  matchOp?: "AND" | "OR";
   buyer?: string;
   exclude?: string;
   status?: string;
@@ -71,6 +73,24 @@ export interface Filters extends ParsedQuery {
 
 export function filtersFromSearchParams(sp: URLSearchParams): Filters {
   const f: Filters = { keywords: sp.get("q") ?? "" };
+  const rawChips = sp
+    .getAll("kw")
+    .flatMap((s) => s.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawChips.length > 0) {
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const c of rawChips) {
+      const k = c.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        deduped.push(c);
+      }
+    }
+    f.keywordChips = deduped;
+  }
+  if (sp.get("op")?.toLowerCase() === "or") f.matchOp = "OR";
   if (sp.get("exclude")) f.exclude = sp.get("exclude")!;
   if (sp.get("buyer")) f.buyer = sp.get("buyer")!;
   if (sp.get("state")) f.state = sp.get("state")!;
@@ -106,6 +126,8 @@ export function filtersFromSearchParams(sp: URLSearchParams): Filters {
 export function filtersToSearchParams(f: Filters): URLSearchParams {
   const sp = new URLSearchParams();
   if (f.keywords) sp.set("q", f.keywords);
+  if (f.keywordChips && f.keywordChips.length > 0) sp.set("kw", f.keywordChips.join(","));
+  if (f.matchOp === "OR") sp.set("op", "or");
   if (f.exclude) sp.set("exclude", f.exclude);
   if (f.buyer) sp.set("buyer", f.buyer);
   if (f.state) sp.set("state", f.state);
@@ -210,14 +232,14 @@ export function passesStructure(d: TenderDoc, f: Filters, now = new Date()): boo
   return true;
 }
 
-/** Plain substring filtering (used until the search index is ready). */
+/** Whole-word keyword filtering (used until the search index is ready). */
 export function applyFilters(docs: TenderDoc[], f: Filters, now = new Date()): TenderDoc[] {
-  const kw = f.keywords.toLowerCase().split(/\s+/).filter(Boolean);
+  const groups = compileKeywordGroups(f.keywordChips ?? [], f.keywords ?? "");
+  const op = f.matchOp ?? "AND";
   return docs.filter((d) => {
     if (!passesStructure(d, f, now)) return false;
     if (valueVerdict(d, f) !== "ok") return false;
-    const hay = searchableText(d);
-    return kw.every((term) => hay.includes(term));
+    return docMatchesKeywordGroups(d, groups, op);
   });
 }
 

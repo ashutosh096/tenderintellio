@@ -229,7 +229,7 @@ def test_http_api_analyze_and_ask_endpoints(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     cid = _seed_store_with_chunks(tmp_path)
 
-    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data", require_auth=False)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -450,7 +450,7 @@ def test_http_api_export_starred_excel_workbook(tmp_path: Path):
     from openpyxl import load_workbook
     from services.excel_export import STARRED_EXCEL_COLUMNS
 
-    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data", require_auth=False)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -584,7 +584,7 @@ def test_http_api_paginated_tenders_and_live_mtime_reload(tmp_path: Path):
     dist_dir.mkdir(parents=True)
     (dist_dir / "index.html").write_text("<!doctype html><html><body>OpenTender SPA</body></html>", "utf-8")
 
-    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data", require_auth=False)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -644,7 +644,7 @@ def test_http_api_export_tenders_excel_discover_and_for_you(tmp_path: Path):
     from openpyxl import load_workbook
     from services.excel_export import TENDERS_EXPORT_COLUMNS_DISCOVER, TENDERS_EXPORT_COLUMNS_FOR_YOU
 
-    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data", require_auth=False)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -886,7 +886,7 @@ def test_ai_qa_score_consistency_structured_bullets_and_on_demand_pdf(tmp_path: 
     assert "SHP, DWG, GEO-TIFF" in scope_ans or "GIS" in scope_ans
 
     # Also verify /api/ai/ask HTTP alias honors fit_score override consistently
-    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data", require_auth=False)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -905,3 +905,198 @@ def test_ai_qa_score_consistency_structured_bullets_and_on_demand_pdf(tmp_path: 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_password_gate_zero_loopholes(tmp_path: Path):
+    import http.cookiejar
+    import urllib.error
+
+    pub_data = tmp_path / "apps" / "web" / "public" / "data"
+    pub_data.mkdir(parents=True, exist_ok=True)
+    (pub_data / "secret.json").write_text('{"secret": true}', encoding="utf-8")
+
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=tmp_path / "data")
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Unauthenticated status & health succeed; protected API & /data return 401
+        with urllib.request.urlopen(f"{base}/api/health") as r:
+            assert r.status == 200
+        with urllib.request.urlopen(f"{base}/api/auth/status") as r:
+            assert json.loads(r.read().decode()) == {"authenticated": False}
+
+        for protected_path in (
+            "/api/tenders",
+            "/api/for-you",
+            "/api/profile",
+            "/data/secret.json",
+            "//data/secret.json",
+        ):
+            try:
+                urllib.request.urlopen(f"{base}{protected_path}")
+                raise AssertionError(f"Expected 401 on {protected_path}")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+
+        for method in ("POST", "DELETE"):
+            req = urllib.request.Request(f"{base}/api/bids/123", data=b"{}", method=method)
+            try:
+                urllib.request.urlopen(req)
+                raise AssertionError(f"Expected 401 on {method}")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+
+        # Wrong password -> 401
+        bad_req = urllib.request.Request(
+            f"{base}/api/auth/unlock",
+            data=json.dumps({"password": "wrong-password"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(bad_req)
+            raise AssertionError("Expected 401 for wrong password")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+            assert "Incorrect password" in exc.read().decode()
+
+        # Valid EHM@123 unlock sets HttpOnly SameSite=Lax session cookie (no Max-Age / Expires)
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        good_req = urllib.request.Request(
+            f"{base}/api/auth/unlock",
+            data=json.dumps({"password": "EHM@123"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(good_req) as r:
+            assert r.status == 200
+            set_cookie = r.headers.get("Set-Cookie") or ""
+            assert "HttpOnly" in set_cookie
+            assert "SameSite=Lax" in set_cookie
+            assert "Max-Age" not in set_cookie and "Expires" not in set_cookie
+            assert json.loads(r.read().decode()) == {"authenticated": True}
+
+        with opener.open(f"{base}/api/auth/status") as r:
+            assert json.loads(r.read().decode()) == {"authenticated": True}
+        with opener.open(f"{base}/api/profile") as r:
+            assert r.status == 200
+        with opener.open(f"{base}/data/secret.json") as r:
+            assert r.status == 200
+
+        # Logout clears cookie and locks endpoints again
+        with opener.open(urllib.request.Request(f"{base}/api/auth/logout", data=b"{}", method="POST")) as r:
+            assert "Max-Age=0" in (r.headers.get("Set-Cookie") or "")
+            assert json.loads(r.read().decode()) == {"authenticated": False}
+
+        try:
+            opener.open(f"{base}/api/profile")
+            raise AssertionError("Expected 401 after logout")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+
+        # Rate limit after 10 failed attempts within 5 minutes
+        for idx in range(10):
+            try:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"{base}/api/auth/unlock",
+                        data=json.dumps({"password": f"bad-{idx}"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                )
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{base}/api/auth/unlock",
+                    data=json.dumps({"password": "bad-11"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+            )
+            raise AssertionError("Expected 429 on 11th failed attempt")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 429
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_search_word_boundary_and_match_modes(tmp_path: Path):
+    """Searching 'tiles' must never return 'tires' or 'textiles', and must support AND/OR chips cleanly."""
+    import gzip
+
+    from services.tender_index import TenderIndexStore
+
+    data_dir = tmp_path / "data"
+    idx_dir = data_dir / "indexes"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "id": "tile-1",
+            "title": "Supply and Fixing of Ceramic Wall Tiles and Vitrified Flooring",
+            "authority": "PWD Lucknow",
+            "state": "Uttar Pradesh",
+            "category": "Works",
+            "status": "active",
+            "source": "up_browser",
+            "closing_at": "2027-02-01T17:00:00+05:30",
+            "published_at": "2026-12-20T10:00:00+05:30",
+        },
+        {
+            "id": "tile-2",
+            "title": "Providing Vitrified Floor Tile in Government Hospital",
+            "authority": "CPWD",
+            "state": "Delhi",
+            "category": "Works",
+            "status": "active",
+            "source": "central_browser",
+            "closing_at": "2027-02-05T17:00:00+05:30",
+            "published_at": "2026-12-21T10:00:00+05:30",
+        },
+        {
+            "id": "tire-1",
+            "title": "Purchase of Tires and Tubes for Heavy Transport Vehicles",
+            "authority": "State Transport",
+            "state": "Uttar Pradesh",
+            "category": "Goods",
+            "status": "active",
+            "source": "gem_browser",
+            "closing_at": "2027-02-02T17:00:00+05:30",
+            "published_at": "2026-12-19T10:00:00+05:30",
+        },
+        {
+            "id": "textile-1",
+            "title": "Procurement of Cotton Textiles and Uniforms",
+            "authority": "Directorate of Stores",
+            "state": "Delhi",
+            "category": "Goods",
+            "status": "active",
+            "source": "gem_browser",
+            "closing_at": "2027-02-03T17:00:00+05:30",
+            "published_at": "2026-12-18T10:00:00+05:30",
+        },
+    ]
+    (idx_dir / "search-docs.json.gz").write_bytes(gzip.compress(json.dumps(rows).encode("utf-8")))
+    store = TenderIndexStore(root=tmp_path, data_dir=data_dir)
+
+    res_tiles = store.query_tenders(q="tiles")
+    ids_tiles = {x["id"] for x in res_tiles["items"]}
+    assert ids_tiles == {"tile-1", "tile-2"}
+    assert "tire-1" not in ids_tiles
+    assert "textile-1" not in ids_tiles
+
+    res_none = store.query_tenders(q="xyznonexistent")
+    assert res_none["total"] == 0
+    assert res_none["items"] == []
+
+    res_and = store.query_tenders(keywords=["tile", "flooring"], match_mode="AND")
+    assert [x["id"] for x in res_and["items"]] == ["tile-1"]
+
+    res_or = store.query_tenders(keywords=["tile", "tires"], match_mode="OR")
+    assert {x["id"] for x in res_or["items"]} == {"tile-1", "tile-2", "tire-1"}

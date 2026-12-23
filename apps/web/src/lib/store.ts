@@ -267,8 +267,8 @@ function emit() {
   for (const fn of listeners) fn();
 }
 
-export async function initWorkspace(): Promise<void> {
-  if (loaded) return;
+export async function initWorkspace(force = false): Promise<void> {
+  if (loaded && !force) return;
   try {
     const stored = await get<Partial<Workspace>>(KEY);
     if (stored) state = { ...emptyWorkspace(), ...stored };

@@ -1,12 +1,13 @@
 import type { Filters } from "./filters";
-import { applyFiltersRelaxed, passesStructure, sortDocs, valueVerdict } from "./filters";
+import { applyFilters, passesStructure, sortDocs, valueVerdict } from "./filters";
 import { parseQuery, type ParsedQuery } from "./nlq";
-import { searchHits, termCount, type TenderIndex } from "./search";
+import { searchHits, type TenderIndex } from "./search";
 import type { TenderDoc } from "./types";
 
 /**
- * One pipeline for Discover and the command palette: MiniSearch relevance
- * (fuzzy + prefix, ranked) first, then structured filters on top.
+ * One pipeline for Discover and the command palette: exact word-boundary
+ * MiniSearch ranking first, then structured filters on top. Never pads 0 results
+ * with unrelated fallback matches.
  */
 
 export interface QueryCtx {
@@ -16,17 +17,19 @@ export interface QueryCtx {
 
 export interface QueryResult {
   docs: TenderDoc[];
-  /** keyword AND was relaxed to OR (structured filters are never relaxed) */
+  /** keyword AND was relaxed to OR (only when explicitly in OR mode) */
   relaxed: boolean;
   /** rows excluded only because their value is not disclosed while a value filter is active */
   hiddenUnknownValue: number;
-  /** false while the search index is still building (substring fallback used) */
+  /** false while the search index is still building (word-boundary scan used) */
   indexed: boolean;
 }
 
 export function runQuery(docs: TenderDoc[], f: Filters, ctx: QueryCtx, now = new Date()): QueryResult {
   const kw = f.keywords.trim();
-  const finish = (ranked: TenderDoc[], relaxed: boolean, indexed: boolean): QueryResult => {
+  const chips = f.keywordChips ?? [];
+  const matchOp = f.matchOp ?? "AND";
+  const finish = (ranked: TenderDoc[], indexed: boolean): QueryResult => {
     const kept: TenderDoc[] = [];
     let hidden = 0;
     for (const d of ranked) {
@@ -34,34 +37,25 @@ export function runQuery(docs: TenderDoc[], f: Filters, ctx: QueryCtx, now = new
       if (v === "ok") kept.push(d);
       else if (v === "unknown") hidden++;
     }
-    // "relevance" keeps score order; other sorts reorder explicitly
-    return { docs: sortDocs(kept, f.sort), relaxed, hiddenUnknownValue: hidden, indexed };
+    return { docs: sortDocs(kept, f.sort), relaxed: false, hiddenUnknownValue: hidden, indexed };
   };
 
-  if (!kw) {
+  if (!kw && chips.length === 0) {
     return finish(
       docs.filter((d) => passesStructure(d, f, now)),
-      false,
       ctx.index != null,
     );
   }
 
   if (!ctx.index) {
-    // Index not ready yet: simple substring filter so results appear immediately.
-    // applyFiltersRelaxed applies the value rule itself, so count hidden rows separately.
-    const asIfUnknownIncluded = applyFiltersRelaxed(docs, { ...f, includeUnknownValue: true }, now);
-    return finish(asIfUnknownIncluded.docs, asIfUnknownIncluded.relaxed, false);
+    const strictDocs = applyFilters(docs, { ...f, includeUnknownValue: true }, now);
+    return finish(strictDocs, false);
   }
 
-  const structured = (hits: { doc: TenderDoc }[]) =>
-    hits.map((h) => h.doc).filter((d) => passesStructure(d, f, now));
-  let ranked = structured(searchHits(ctx.index, ctx.byId, kw, "AND"));
-  let relaxed = false;
-  if (ranked.length === 0 && termCount(kw) >= 2) {
-    ranked = structured(searchHits(ctx.index, ctx.byId, kw, "OR"));
-    relaxed = ranked.length > 0;
-  }
-  return finish(ranked, relaxed, true);
+  const ranked = searchHits(ctx.index, ctx.byId, kw, matchOp, chips)
+    .map((h) => h.doc)
+    .filter((d) => passesStructure(d, f, now));
+  return finish(ranked, true);
 }
 
 /** Layer NLQ-parsed hints under explicit URL filters (explicit always wins). */

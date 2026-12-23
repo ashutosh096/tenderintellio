@@ -3,6 +3,7 @@ import { cleanTenderTitle, daysRemaining, formatINRCompact, formatDate, formatAu
 import { classifyMarketCategory } from "../lib/filters";
 import type { RecommendationTier, TenderDoc } from "../lib/types";
 import { DeadlineBadge, SourceBadge, StatusBadge } from "./Badges";
+import { extractMatchedSnippet, HighlightText } from "./HighlightText";
 
 interface RowProps {
   doc: TenderDoc;
@@ -94,11 +95,13 @@ export function TenderCard({
   bookmarked,
   match,
   searchMatch,
+  highlightRx = null,
   variant = "default",
   onToggleBookmark,
 }: Omit<RowProps, "onToggleCompare" | "selected"> & {
   variant?: "discover" | "default";
   searchMatch?: SearchMatchHint;
+  highlightRx?: RegExp | null;
 }) {
   const locationText = [...new Set([doc.city, doc.state])].filter(Boolean).join(", ") || "Pan-India / Central";
   const authorityText = formatAuthority(doc.authority);
@@ -114,6 +117,8 @@ export function TenderCard({
         : "border-slate-200 bg-slate-50 text-slate-600";
 
   const hideScores = variant === "discover";
+  const titleText = cleanTenderTitle(doc.title, "Untitled tender");
+  const descSnippet = extractMatchedSnippet(doc.description, highlightRx);
 
   return (
     <article
@@ -125,14 +130,23 @@ export function TenderCard({
           <Link to={`/tender/${doc.id}`} className="group min-w-0 flex-1">
             <h3 className="flex items-start gap-1.5 text-sm font-semibold leading-snug text-slate-900 group-hover:text-blue-700">
               {isNew && <NewTag />}
-              <span className="line-clamp-2">{cleanTenderTitle(doc.title, "Untitled tender")}</span>
+              <span className="line-clamp-2">
+                <HighlightText text={titleText} highlightRx={highlightRx} />
+              </span>
             </h3>
             {doc.tender_number && (
-              <div className="mt-0.5 font-mono text-[11px] text-slate-400">{doc.tender_number}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                <HighlightText text={doc.tender_number} highlightRx={highlightRx} />
+              </div>
             )}
             <p className="mt-1 truncate text-xs text-slate-500" title={authorityText}>
-              {authorityText || "Issuing authority not listed"}
+              <HighlightText text={authorityText || "Issuing authority not listed"} highlightRx={highlightRx} />
             </p>
+            {descSnippet && (
+              <p className="mt-1 line-clamp-2 text-[11px] text-slate-600">
+                <HighlightText text={descSnippet} highlightRx={highlightRx} />
+              </p>
+            )}
             {searchMatch?.matched_fields && searchMatch.matched_fields.length > 0 && (
               <p className="mt-1 text-[11px] font-medium text-blue-700" data-testid="search-matched-fields">
                 Matched in: {searchMatch.matched_fields.slice(0, 4).join(" · ")}
@@ -197,17 +211,21 @@ export function DiscoverRowCard({
   isNew,
   bookmarked,
   searchMatch,
+  highlightRx = null,
   onToggleBookmark,
 }: {
   doc: TenderDoc;
   isNew: boolean;
   bookmarked: boolean;
   searchMatch?: SearchMatchHint;
+  highlightRx?: RegExp | null;
   onToggleBookmark: () => void;
 }) {
   const tenderId = doc.tender_number || doc.id;
   const authorityText = formatAuthority(doc.authority) || "Issuing authority not listed";
   const locationText = [...new Set([doc.city, doc.state])].filter(Boolean).join(", ") || "Pan-India / Central";
+  const titleText = cleanTenderTitle(doc.title, "Untitled tender");
+  const descSnippet = extractMatchedSnippet(doc.description, highlightRx);
   const closed = isTenderClosed(doc.status, doc.closing_at);
   const daysLeft = daysRemaining(doc.closing_at);
   const countdownText = formatTimeRemaining(doc.closing_at);
@@ -230,14 +248,23 @@ export function DiscoverRowCard({
           <div className="flex items-start gap-2">
             {isNew && <NewTag />}
             <h3 className="text-sm font-semibold leading-snug text-slate-900 group-hover:text-blue-700">
-              {cleanTenderTitle(doc.title, "Untitled tender")}
+              <HighlightText text={titleText} highlightRx={highlightRx} />
             </h3>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500">
-            <span className="font-mono text-[11px] text-slate-400">{tenderId}</span>
+            <span className="font-mono text-[11px] text-slate-400">
+              <HighlightText text={tenderId} highlightRx={highlightRx} />
+            </span>
             <span aria-hidden>·</span>
-            <span className="truncate">{authorityText}</span>
+            <span className="truncate">
+              <HighlightText text={authorityText} highlightRx={highlightRx} />
+            </span>
           </div>
+          {descSnippet && (
+            <p className="mt-1 line-clamp-1 text-[11px] text-slate-600">
+              <HighlightText text={descSnippet} highlightRx={highlightRx} />
+            </p>
+          )}
           {searchMatch?.matched_fields && searchMatch.matched_fields.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="search-matched-fields">
               <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700">
