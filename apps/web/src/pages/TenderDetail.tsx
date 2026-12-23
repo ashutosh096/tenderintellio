@@ -234,7 +234,7 @@ export default function TenderDetail({
       </div>
 
       <p className="mt-10 text-xs leading-relaxed text-ink-400">
-        Discovered {timeAgo(doc.first_seen_at)} · Last checked {timeAgo(doc.last_seen_at ?? doc.first_seen_at)} · Source portal {doc.portal ?? doc.source}. OpenTender India is an independent
+        Discovered {timeAgo(doc.first_seen_at)} · Last checked {timeAgo(doc.last_seen_at ?? doc.first_seen_at)} · Source portal {doc.portal ?? doc.source}. TenderIntellio is an independent
         open-source project and is not affiliated with the Government of India or any procurement authority. Always
         verify on the official portal before bidding.{" "}
         <button className="text-accent-600 hover:underline" onClick={() => navigate("/")}>Back to briefing</button>
@@ -1383,7 +1383,7 @@ function Timeline({ doc }: { doc: TenderDoc }) {
   const events: { when: string | null; what: string; tone?: string }[] = [
     { when: doc.published_at, what: "Published" },
     { when: doc.pre_bid_meeting_at ?? null, what: "Pre-bid meeting" },
-    { when: doc.first_seen_at, what: "Discovered by OpenTender", tone: "accent" },
+    { when: doc.first_seen_at, what: "Discovered by TenderIntellio", tone: "accent" },
     ...(doc.changes ?? []).map(c => ({ when: c.detected_at, what: c.summary, tone: "amber" })),
     { when: doc.closing_at, what: "Bid submission closes", tone: "red" },
     { when: doc.opening_at ?? null, what: "Bids opened" },

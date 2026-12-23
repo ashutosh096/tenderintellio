@@ -12,14 +12,14 @@ export function buildIcs(events: { uid: string; title: string; start: Date; url?
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//OpenTender India//EN",
+    "PRODID:-//TenderIntellio//EN",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
   ];
   for (const ev of events) {
     lines.push(
       "BEGIN:VEVENT",
-      `UID:${ev.uid}@opentender`,
+      `UID:${ev.uid}@tenderintellio`,
       `DTSTAMP:${toIcsStamp(new Date())}`,
       `DTSTART:${toIcsStamp(ev.start)}`,
       `SUMMARY:${icsEscape(ev.title)}`,

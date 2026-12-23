@@ -174,7 +174,7 @@ export default function Home() {
         <Link to="/sources#feeds" className="mr-3 font-medium text-accent-600 hover:underline">
           {feeds ? `Subscribe to Atom feeds (${feeds.length})` : "Atom feeds"}
         </Link>
-        OpenTender India is an independent open-source project and is not affiliated with the Government of India or any
+        TenderIntellio is an independent open-source project and is not affiliated with the Government of India or any
         procurement authority. Always verify tender information on the linked official portal before making procurement
         decisions or submitting a bid.
       </p>

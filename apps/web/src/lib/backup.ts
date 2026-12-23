@@ -30,7 +30,7 @@ export function parseBackup(text: string): ParsedBackup {
     throw new Error("Not a valid JSON file.");
   }
   if (!isObj(raw) || !("bookmarks" in raw || "savedSearches" in raw || "profile" in raw))
-    throw new Error("This does not look like an OpenTender workspace backup.");
+    throw new Error("This does not look like a TenderIntellio workspace backup.");
 
   const bookmarks: ParsedBackup["bookmarks"] = {};
   if (raw.bookmarks != null) {

@@ -235,8 +235,7 @@ function Brand() {
   return (
     <div className="border-b border-ink-200 px-4 py-4">
       <NavLink to="/" className="block">
-        <div className="text-sm font-bold tracking-tight text-ink-900">OpenTender</div>
-        <div className="text-xs font-semibold uppercase tracking-widest text-accent-600">India</div>
+        <div className="text-base font-bold tracking-tight text-ink-900">TenderIntellio</div>
       </NavLink>
     </div>
   );
@@ -351,7 +350,9 @@ function NavItem({
       end={end}
       className={({ isActive }) =>
         `flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-          isActive ? "bg-accent-50 text-accent-700" : "text-ink-600 hover:bg-ink-50"
+          isActive
+            ? "border-[length:1.5px] border-slate-900 bg-accent-50 text-accent-700 font-semibold"
+            : "border-[length:1.5px] border-transparent text-ink-600 hover:bg-ink-50"
         }`
       }
     >
@@ -419,7 +420,7 @@ function OnboardingHint() {
   if (location.pathname !== "/") return null;
   return (
     <div className="fixed bottom-24 left-1/2 z-40 w-[92%] max-w-md -translate-x-1/2 rounded-lg border border-ink-200 bg-white p-4 shadow-xl lg:bottom-6 lg:left-auto lg:right-6 lg:translate-x-0">
-      <p className="text-sm font-semibold text-ink-900">Welcome to OpenTender India</p>
+      <p className="text-sm font-semibold text-ink-900">Welcome to TenderIntellio</p>
       <p className="mt-1 text-sm text-ink-600">
         Optionally tell us your industry and states to see matched opportunities — or just start searching.
         Everything stays in your browser.

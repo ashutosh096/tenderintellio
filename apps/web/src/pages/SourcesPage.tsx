@@ -256,7 +256,7 @@ export default function SourcesPage() {
       </section>
 
       <p className="mt-4 rounded-lg border border-ink-200 bg-white p-3 text-xs leading-relaxed text-ink-500">
-        OpenTender India crawls politely: descriptive User-Agent, conservative delays, no CAPTCHA bypass, and no login
+        TenderIntellio crawls politely: descriptive User-Agent, conservative delays, no CAPTCHA bypass, and no login
         automation. Click any portal name or tender count to filter matching tenders directly in Discover.
       </p>
     </div>

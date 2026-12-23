@@ -297,7 +297,7 @@ export function buildOfficialNoticeHtml(doc: TenderDoc): string {
     </div>
 
     <div class="foot">
-      Generated from OpenTender India verified portal snapshot · Official URL: ${esc(doc.url)}
+      Generated from TenderIntellio verified portal snapshot · Official URL: ${esc(doc.url)}
     </div>
   </div>
 </body>
