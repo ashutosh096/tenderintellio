@@ -1100,3 +1100,188 @@ def test_search_word_boundary_and_match_modes(tmp_path: Path):
 
     res_or = store.query_tenders(keywords=["tile", "tires"], match_mode="OR")
     assert {x["id"] for x in res_or["items"]} == {"tile-1", "tile-2", "tire-1"}
+
+
+def _build_synthetic_pdf_bytes(text: str) -> bytes:
+    """Create a valid minimal single-page PDF readable by pypdf without external binaries."""
+    safe = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 11 Tf 40 720 Td ({safe}) Tj ET".encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+        b"4 0 obj << /Length " + str(len(stream)).encode("ascii") + b" >> stream\n" + stream + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def test_three_tier_decomposer_and_synonyms(tmp_path: Path):
+    """Tier A short queries ('developing a pipeline', 'STP'), Tier B long SIDBI REOI paste, and state aliases."""
+    import gzip
+
+    from services.query_decomposer import decompose_query
+    from services.tender_index import TenderIndexStore
+
+    d_short = decompose_query("developing a pipeline")
+    assert d_short.tier == "short"
+    assert d_short.meaningful_terms == ["developing", "pipeline"]
+    assert d_short.phrase_boost_re is not None
+
+    d_long = decompose_query(
+        "Request for Expressions of Interest (REOI) Selection of Consultants for "
+        "Technical Assistance Programme on Climate Adaptation Investments by "
+        "Small Industries Development Bank of India (SIDBI) GEM/2026/B/999001"
+    )
+    assert d_long.tier == "long"
+    labels = [c.label for c in d_long.chips]
+    assert len(labels) <= 4
+    assert "GEM/2026/B/999001" in labels
+    assert "SIDBI" in labels
+    assert any("Technical Assistance" in lbl for lbl in labels)
+
+    data_dir = tmp_path / "data"
+    idx_dir = data_dir / "indexes"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "id": "pipe-1",
+            "title": "Developing a Data Pipeline for Real-Time Flood Forecasting",
+            "authority": "NRSC",
+            "state": "Orissa",
+            "category": "IT",
+            "status": "active",
+            "source": "central_browser",
+        },
+        {
+            "id": "stp-1",
+            "title": "Design and Construction of 20 MLD Sewage Treatment Plant with Operation and Maintenance",
+            "authority": "UP Jal Nigam",
+            "state": "Uttar Pradesh",
+            "category": "Works",
+            "status": "active",
+            "source": "up_browser",
+        },
+        {
+            "id": "sidbi-1",
+            "title": "Consultancy for Technical Assistance Programme on Climate Adaptation Investments",
+            "authority": "Small Industries Development Bank of India",
+            "state": "Delhi",
+            "category": "Consultancy",
+            "status": "active",
+            "source": "niua_tenders",
+        },
+    ]
+    (idx_dir / "search-docs.json.gz").write_bytes(gzip.compress(json.dumps(rows).encode("utf-8")))
+    store = TenderIndexStore(root=tmp_path, data_dir=data_dir)
+
+    res_pipe = store.query_tenders(q="developing a pipeline")
+    assert [x["id"] for x in res_pipe["items"]] == ["pipe-1"]
+
+    res_stp = store.query_tenders(q="STP")
+    assert [x["id"] for x in res_stp["items"]] == ["stp-1"]
+
+    res_state = store.query_tenders(state="Odisha")
+    assert [x["id"] for x in res_state["items"]] == ["pipe-1"]
+
+    res_sidbi = store.query_tenders(
+        q="Selection of Consultants for Technical Assistance Programme on Climate Adaptation Investments by Small Industries Development Bank of India (SIDBI)",
+        match_mode="AND",
+    )
+    assert [x["id"] for x in res_sidbi["items"]] == ["sidbi-1"]
+
+
+def test_per_tender_eligibility_isolation_and_pdf_upload(tmp_path: Path):
+    """Uploading an NIT PDF extracts EMD/Turnover/Experience strictly onto that tender_id with zero bleed."""
+    import gzip
+
+    from services.ai_analyzer import DEFAULT_PROFILE, analyze_offline
+    from services.http_api import create_server
+    from services.tender_index import TenderIndexStore
+
+    data_dir = tmp_path / "data"
+    idx_dir = data_dir / "indexes"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "id": "iso-t1",
+            "title": "Waterbody Rejuvenation and Lake Restoration Works",
+            "authority": "State Water Dept",
+            "state": "Odisha",
+            "category": "Consultancy",
+            "status": "active",
+            "source": "osdma_tenders",
+        },
+        {
+            "id": "iso-t2",
+            "title": "Canteen Services and Housekeeping Manpower Contract",
+            "authority": "Ministry of Environment",
+            "state": "Uttar Pradesh",
+            "category": "Services",
+            "status": "active",
+            "source": "gem_browser",
+        },
+        {
+            "id": "iso-t3",
+            "title": "Supply of Carbon brushes and Electrical Spares",
+            "authority": "NHPC",
+            "state": "Uttarakhand",
+            "category": "Goods",
+            "status": "active",
+            "source": "nhpc_tenders",
+        },
+    ]
+    (idx_dir / "search-docs.json.gz").write_bytes(gzip.compress(json.dumps(rows).encode("utf-8")))
+    TenderIndexStore(root=tmp_path, data_dir=data_dir).ensure_fresh()
+
+    # Noise / 0-keyword tenders capped <= 45% LOW_FIT
+    a_canteen = analyze_offline(rows[1], [], DEFAULT_PROFILE)
+    a_carbon = analyze_offline(rows[2], [], DEFAULT_PROFILE)
+    assert a_canteen.fit_score <= 45 and a_canteen.recommendation_tier == "LOW_FIT"
+    assert a_carbon.fit_score <= 45 and a_carbon.recommendation_tier == "LOW_FIT"
+
+    pdf_bytes = _build_synthetic_pdf_bytes(
+        "Notice Inviting Tender EMD: Rs. 50 Lakhs. Minimum average annual turnover Rs. 2.5 Crore. "
+        "Bidder must have 5 years of experience in similar works. MSME Startup exemption applicable."
+    )
+
+    server = create_server(host="127.0.0.1", port=0, root=tmp_path, data_dir=data_dir, require_auth=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        up_req = urllib.request.Request(
+            f"{base}/api/tenders/iso-t1/upload-pdf",
+            data=pdf_bytes,
+            headers={"Content-Type": "application/pdf", "X-Filename": "sample-nit.pdf"},
+            method="POST",
+        )
+        with urllib.request.urlopen(up_req) as r:
+            up_res = json.loads(r.read().decode())
+        assert up_res["ok"] is True
+        assert up_res["tender_id"] == "iso-t1"
+        assert up_res["emd_amount"] == 5_000_000
+        assert "2.5 Crore" in up_res["turnover"]
+        assert "5 years" in up_res["experience"]
+        assert up_res["msme_flag"] is True
+
+        # Verify tender-2 remains completely isolated and unpolluted
+        with urllib.request.urlopen(f"{base}/api/tenders/iso-t2/eligibility") as r2:
+            e2 = json.loads(r2.read().decode())
+        assert e2["tender_id"] == "iso-t2"
+        assert e2["emd"] == "Refer NIT Document"
+        assert e2["turnover"] == "Refer NIT Document"
+        assert e2["experience"] == "Refer NIT Document"
+    finally:
+        server.shutdown()
+        server.server_close()

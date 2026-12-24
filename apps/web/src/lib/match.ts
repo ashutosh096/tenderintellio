@@ -4,11 +4,12 @@
  */
 
 import { cleanTenderTitle, formatAuthority, isTenderClosed } from "./format";
+import { canonicalizeIndianLocation } from "./queryDecomposer";
 import { normalizeCompanyProfile, type CompanyProfile } from "./store";
 import type { EvidenceChunk, RecommendationTier, ScorePillarItem, TenderDoc } from "./types";
 
 export const NOISE_EXCLUSION_RE =
-  /\b(?:sweeper|sanitation\s+service\s*[-–—]?\s*manpower|housekeeping|security\s+guard|goods\s+transport\s+service|lcv\s+truck|vehicle\s+hiring|catering|structure\s+painting|25\s*hp\s+motor(?:\s+repair)?)\b/i;
+  /\b(?:sweeper|sanitation\s+service\s*[-–—]?\s*manpower|housekeeping|security\s+guard|goods\s+transport\s+service|lcv\s+truck|vehicle\s+hiring|catering|canteen(?:\s+services?)?|structure\s+painting|25\s*hp\s+motor(?:\s+repair)?|water\s*proofing|plumbing|carbon\s+brush(?:es)?|carbon\s+paper|activated\s+carbon\s+filter)\b/i;
 
 export const CONSULTANCY_OVERRIDE_RE =
   /\b(?:dpr|pmc|eia|gis|consultancy|audit|study)\b/i;
@@ -31,15 +32,35 @@ function escapeRegex(term: string): string {
   return term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const PHRASE_SYNONYMS: Record<string, readonly string[]> = {
+  "sewage treatment plant": ["sewage treatment plant", "sewerage treatment plant", "stp"],
+  "effluent treatment plant": ["effluent treatment plant", "etp"],
+  "water treatment plant": ["water treatment plant", "wtp"],
+  "waterbody rejuvenation": ["waterbody rejuvenation", "water body rejuvenation", "lake rejuvenation", "pond restoration", "river rejuvenation"],
+  "waterbody restoration": ["waterbody restoration", "water body restoration", "lake rejuvenation", "pond restoration", "waterbody rejuvenation"],
+  "environmental impact assessment": ["environmental impact assessment", "eia"],
+  "detailed project report": ["detailed project report", "dpr"],
+  "project management consultancy": ["project management consultancy", "project management consultant", "pmc"],
+  "geophysical assessment": ["geophysical assessment", "geophysical survey", "hydrogeological survey", "ert survey"],
+  "biodiversity assessment": ["biodiversity assessment", "bio-diversity assessment", "biodiversity study", "biodiversity survey"],
+  gis: ["gis", "geographic information system", "geographical information system", "remote sensing"],
+  "gis assessment": ["gis assessment", "gis survey", "gis mapping", "remote sensing"],
+  "smart water management": ["smart water management", "scada water management"],
+};
+
 function containsTerm(haystack: string, rawTerm: string): boolean {
   const term = rawTerm.trim().replace(/\s+/g, " ").toLowerCase();
   if (!term || !haystack) return false;
-  // Short single tokens (e.g. "IT", "GIS") require non-alphanumeric boundaries
-  // so "it" does not match inside "sanitation" or "cities".
-  if (!term.includes(" ") && term.length <= 3) {
-    return new RegExp(`(^|[^a-z0-9])${escapeRegex(term)}([^a-z0-9]|$)`).test(haystack);
+  const alts = PHRASE_SYNONYMS[term] ?? [term];
+  for (const cand of alts) {
+    const words = cand.split(/\s+/).filter(Boolean).map(escapeRegex);
+    if (words.length === 0) continue;
+    const pat = words.join("\\s+");
+    if (new RegExp(`(?<![a-z0-9])${pat}s?(?![a-z0-9])`, "i").test(haystack)) {
+      return true;
+    }
   }
-  return haystack.includes(term);
+  return false;
 }
 
 function uniqueTerms(values: string[]): string[] {
@@ -100,10 +121,12 @@ export function matchTender(tender: TenderDoc, profile: CompanyProfile | null): 
   }
 
   // geographic relevance (max 20)
-  const preferredStates = profile.preferredStates.map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const preferredStates = profile.preferredStates
+    .map((s) => canonicalizeIndianLocation(s))
+    .filter(Boolean);
   if (preferredStates.length === 0) {
     score += 10;
-  } else if (tender.state && preferredStates.includes(tender.state.trim().toLowerCase())) {
+  } else if (tender.state && preferredStates.includes(canonicalizeIndianLocation(tender.state))) {
     score += 20;
     reasons.push(`State: ${tender.state}`);
   }
@@ -260,7 +283,7 @@ const EHM_RULES: readonly [EhmCategory, RegExp][] = [
   ],
   [
     "Sustainability & ESG",
-    /\b(?:esg|sustainab(?:ility|le)|green\s+audit|carbon|net\s*zero|sdg|energy\s+efficiency|energy\s+conservation|adeetie|solar|renewable|clean\s+energy|ghg|emissions?|decarboni[sz]ation)\b/i,
+    /\b(?:esg|sustainab(?:ility|le)|green\s+audit|carbon\s+(?:footprint|credit|audit|accounting|emission|trading|neutral|offset)|low\s+carbon|net\s*zero|sdg|energy\s+efficiency|energy\s+conservation|adeetie|solar|renewable|clean\s+energy|ghg|emissions?|decarboni[sz]ation)\b/i,
   ],
   [
     "Climate Risk & AI/GIS",
@@ -343,13 +366,14 @@ export function computeDeepFitScore(
   ]);
 
   const vk = profile.verticals_and_keywords ?? { verticals: [], keywords: [] };
-  const profileTerms = uniqueTerms([
-    ...(vk.keywords ?? []),
-    ...(profile.pastProjectKeywords ?? []),
+  const explicitKw = uniqueTerms([...(vk.keywords ?? []), ...(profile.pastProjectKeywords ?? [])]);
+  const genericIndustrySkip = new Set(["water", "urban", "services", "monitoring", "study", "analytical", "consultancy"]);
+  const extraTerms = uniqueTerms([
     ...(profile.industries ?? []),
     ...(profile.productCategories ?? []),
     ...(profile.services ?? []),
-  ]);
+  ]).filter((t) => explicitKw.length === 0 || !genericIndustrySkip.has(t.toLowerCase()));
+  const profileTerms = uniqueTerms([...explicitKw, ...extraTerms]);
 
   const enabledVerticals = vk.verticals ?? [];
   const profileDomainText = [
@@ -568,15 +592,20 @@ export function computeDeepFitScore(
   }
 
   // Pillar 5: Geography & Ticket Size Fit (10 pts)
-  const locsLower = (profile.preferred_locations ?? []).map((l) => l.trim().toLowerCase()).filter(Boolean);
+  const locsLower = (profile.preferred_locations ?? []).map((l) => canonicalizeIndianLocation(l)).filter(Boolean);
   const panIndia = locsLower.length === 0 || locsLower.some((l) => l === "pan-india" || l === "pan india" || l === "all india");
-  const tenderState = (doc.state ?? "").trim().toLowerCase();
+  const tenderState = canonicalizeIndianLocation(doc.state);
   const srcLower = (doc.source ?? "").toLowerCase();
   const centralSrc = [
     "gem_browser",
     "central_browser",
     "defproc_browser",
     "niua_tenders",
+    "nmcg_tenders",
+    "worldbank_india",
+    "afd_india",
+    "live_url",
+    "uploaded_pdf",
     "nhai_tenders",
     "nhpc_tenders",
     "bee_browser",
@@ -614,12 +643,17 @@ export function computeDeepFitScore(
   ];
 
   const rawScore = breakdown.reduce((sum, b) => sum + b.score, 0);
+  if (matchedKeywords.length === 0 && !noiseExcluded && !itDomainMismatch && excludedHits.length === 0) {
+    gaps.push("No direct profile phrase or domain-synonym match found (capped at 45% LOW_FIT).");
+  }
   const fitScore =
     excludedHits.length > 0 || itDomainMismatch
       ? Math.min(39, Math.max(0, rawScore - 45))
       : noiseExcluded
         ? Math.min(44, Math.max(0, rawScore - 40))
-        : Math.min(100, Math.max(0, rawScore));
+        : matchedKeywords.length === 0
+          ? Math.min(45, Math.max(0, rawScore))
+          : Math.min(100, Math.max(0, rawScore));
   const mustThresh = profile.must_file_threshold ?? 80;
   const mayThresh = profile.may_file_threshold ?? 60;
   const tier: RecommendationTier =

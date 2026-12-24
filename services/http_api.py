@@ -24,7 +24,9 @@ from services.ai_analyzer import (
     active_llm_provider,
     analyze_tender,
     compute_deep_fit_score,
+    extract_and_save_uploaded_nit_pdf,
     fetch_or_load_tender_pdf,
+    get_tender_eligibility,
     load_ehm_profile,
     load_ehm_profiles_bundle,
     save_ehm_profile,
@@ -44,6 +46,11 @@ from services.excel_export import (
     generate_starred_tenders_workbook,
     generate_tenders_excel_workbook,
 )
+from services.live_fetcher import (
+    create_tender_from_pdf,
+    live_fetch_by_id,
+    live_fetch_by_url,
+)
 from services.tender_index import TenderIndexStore
 
 log = logging.getLogger("opentender.http_api")
@@ -51,6 +58,8 @@ log = logging.getLogger("opentender.http_api")
 _ANALYZE_RE = re.compile(r"^/api/tenders/([^/]+)/analyze/?$")
 _ASK_RE = re.compile(r"^/api/tenders/([^/]+)/ask/?$")
 _PDF_RE = re.compile(r"^/api/tenders/([^/]+)/pdf/?$")
+_ELIG_RE = re.compile(r"^/api/tenders/([^/]+)/eligibility/?$")
+_UPLOAD_PDF_RE = re.compile(r"^/api/tenders/([^/]+)/upload-pdf/?$")
 _BID_ITEM_RE = re.compile(r"^/api/bids/([^/]+)/?$")
 _PROFILE_ITEM_RE = re.compile(r"^/api/profiles/([^/]+)/?$")
 
@@ -159,7 +168,7 @@ def make_handler(*, root: Path, data_dir: Path, require_auth: bool = True) -> ty
             self.send_header("Cache-Control", "no-store")
             self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
             for hk, hv in (extra_headers or []):
                 self.send_header(hk, hv)
             self.end_headers()
@@ -196,7 +205,7 @@ def make_handler(*, root: Path, data_dir: Path, require_auth: bool = True) -> ty
             self.send_header("Content-Length", "0")
             self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
@@ -360,6 +369,21 @@ def make_handler(*, root: Path, data_dir: Path, require_auth: bool = True) -> ty
                     200,
                     {"query": q, "lookup_mode": "local_plus_awards", "results": search_companies(data_dir, q)},
                 )
+                return
+            m_elig = _ELIG_RE.match(path)
+            if m_elig:
+                tid = unquote(m_elig.group(1))
+                try:
+                    payload = get_tender_eligibility(
+                        tid,
+                        root=root,
+                        data_dir=data_dir,
+                        index_store=index_store,
+                    )
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                self._send_json(200, payload)
                 return
             m_pdf = _PDF_RE.match(path)
             if m_pdf:
@@ -561,6 +585,147 @@ def make_handler(*, root: Path, data_dir: Path, require_auth: bool = True) -> ty
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(xlsx_bytes)
+                return
+
+            if path in ("/api/tenders/live-fetch", "/api/tenders/live-fetch/"):
+                try:
+                    body = self._read_json_body()
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(400, {"error": f"Invalid live-fetch payload: {exc}"})
+                    return
+                mode = str(body.get("mode") or "").strip().lower()
+                tid_q = str(body.get("tender_id") or body.get("id") or (body.get("value") if mode == "id" else "") or "").strip()
+                url_q = str(body.get("url") or (body.get("value") if mode == "url" else "") or "").strip()
+                raw_val = str(body.get("value") or "").strip()
+                if not tid_q and not url_q and raw_val:
+                    if raw_val.lower().startswith(("http://", "https://")):
+                        url_q = raw_val
+                    else:
+                        tid_q = raw_val
+                try:
+                    if url_q:
+                        res = live_fetch_by_url(url_q, root=root, data_dir=data_dir, index_store=index_store)
+                    elif tid_q:
+                        res = live_fetch_by_id(tid_q, root=root, data_dir=data_dir, index_store=index_store)
+                    else:
+                        self._send_json(400, {"error": "Provide a tender_id or official portal url."})
+                        return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                except LookupError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(502, {"error": f"Live fetch failed: {exc}"})
+                    return
+                self._send_json(200, res)
+                return
+
+            if path in ("/api/tenders/from-pdf", "/api/tenders/from-pdf/"):
+                ct = self.headers.get("Content-Type") or ""
+                ct_low = ct.lower()
+                length = int(self.headers.get("Content-Length") or "0")
+                if length <= 0 or length > 20 * 1024 * 1024:
+                    self._send_json(400, {"error": "Invalid upload size (must be between 1 byte and 20 MB)"})
+                    return
+                raw_bytes = self.rfile.read(length)
+                fname = unquote(self.headers.get("X-Filename") or "uploaded-nit.pdf")
+                title_ov = None
+                auth_ov = None
+                pdf_bytes = raw_bytes
+                if "application/json" in ct_low:
+                    try:
+                        import base64
+
+                        parsed_json = json.loads(raw_bytes.decode("utf-8"))
+                        fname = str(parsed_json.get("filename") or fname)
+                        title_ov = parsed_json.get("title") or None
+                        auth_ov = parsed_json.get("authority") or None
+                        pdf_bytes = base64.b64decode(str(parsed_json.get("pdf_base64") or ""))
+                    except Exception as exc:  # noqa: BLE001
+                        self._send_json(400, {"error": f"Invalid JSON upload payload: {exc}"})
+                        return
+                elif "multipart/form-data" in ct_low:
+                    try:
+                        from email.parser import BytesParser
+                        from email.policy import default as email_default
+
+                        msg = BytesParser(policy=email_default).parsebytes(
+                            f"Content-Type: {ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + raw_bytes
+                        )
+                        found_pdf = None
+                        for part in msg.iter_parts():
+                            cd_name = part.get_param("name", header="content-disposition")
+                            part_fname = part.get_filename()
+                            payload = part.get_payload(decode=True) or b""
+                            if cd_name in ("file", "pdf") or (part_fname and part_fname.lower().endswith(".pdf")):
+                                found_pdf = payload
+                                if part_fname:
+                                    fname = part_fname
+                            elif cd_name == "title":
+                                title_ov = payload.decode("utf-8", errors="ignore").strip() or None
+                            elif cd_name == "authority":
+                                auth_ov = payload.decode("utf-8", errors="ignore").strip() or None
+                        if found_pdf is None:
+                            self._send_json(400, {"error": "No PDF file found in multipart payload."})
+                            return
+                        pdf_bytes = found_pdf
+                    except Exception as exc:  # noqa: BLE001
+                        self._send_json(400, {"error": f"Invalid multipart upload: {exc}"})
+                        return
+                try:
+                    res = create_tender_from_pdf(
+                        pdf_bytes,
+                        filename=fname,
+                        root=root,
+                        data_dir=data_dir,
+                        index_store=index_store,
+                        title_override=title_ov,
+                        authority_override=auth_ov,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, res)
+                return
+
+            m_upload_pdf = _UPLOAD_PDF_RE.match(path)
+            if m_upload_pdf:
+                tid = unquote(m_upload_pdf.group(1))
+                ct = (self.headers.get("Content-Type") or "").lower()
+                length = int(self.headers.get("Content-Length") or "0")
+                if length <= 0 or length > 20 * 1024 * 1024:
+                    self._send_json(400, {"error": "Invalid upload size (must be between 1 byte and 20 MB)"})
+                    return
+                raw_bytes = self.rfile.read(length)
+                fname = unquote(self.headers.get("X-Filename") or "uploaded-nit.pdf")
+                pdf_bytes = raw_bytes
+                if "application/json" in ct:
+                    try:
+                        parsed_json = json.loads(raw_bytes.decode("utf-8"))
+                        fname = str(parsed_json.get("filename") or fname)
+                        import base64
+                        pdf_bytes = base64.b64decode(str(parsed_json.get("pdf_base64") or ""))
+                    except Exception as exc:  # noqa: BLE001
+                        self._send_json(400, {"error": f"Invalid JSON upload payload: {exc}"})
+                        return
+                try:
+                    res = extract_and_save_uploaded_nit_pdf(
+                        tid,
+                        pdf_bytes,
+                        filename=fname,
+                        root=root,
+                        data_dir=data_dir,
+                        index_store=index_store,
+                    )
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, res)
                 return
 
             m_analyze = _ANALYZE_RE.match(path)

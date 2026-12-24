@@ -159,8 +159,10 @@ export interface TenderDoc {
   ehm_category?: string | null;
   type: string | null;
   value: number | null;
+  value_estimated_from_emd?: boolean;
   emd: number | null;
   fee?: number | null;
+  also_seen_on?: { source: string; url?: string; tender_number?: string | null }[];
   published_at: string | null;
   closing_at: string | null;
   pre_bid_meeting_at?: string | null;
@@ -227,6 +229,29 @@ export interface DatasetManifest {
 }
 
 export type BidStatus = "Awarded" | "Lost" | "Pending" | "Tech Rejected";
+
+export interface IsolatedEligibilityPayload {
+  tender_id: string;
+  estimated_value: string;
+  estimated_value_amount?: number | null;
+  emd: string;
+  emd_amount?: number | null;
+  turnover: string;
+  turnover_normalized?: string;
+  turnover_amount?: number | null;
+  experience: string;
+  msme_flag: boolean;
+  startup_flag: boolean;
+  msme_summary?: string | null;
+  jv_consortium: JvConsortiumInfo;
+  qualifications: { text: string; page?: number | null; doc?: string | null }[];
+  chunks_count: number;
+  extracted_eligibility?: TenderDoc["extracted_eligibility"];
+  documents?: TenderDoc["documents"];
+  evidence_chunks?: EvidenceChunk[];
+  uploaded_filename?: string;
+  pages_extracted?: number;
+}
 
 export interface BidRecord {
   id: string;

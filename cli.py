@@ -175,6 +175,11 @@ def fetch(
     source: str | None = typer.Argument(None, help="source id, or omit with --all"),
     all_sources: bool = typer.Option(False, "--all"),
     limit: int | None = typer.Option(None, min=1, help="max tenders persisted per source (testing)"),
+    mode: str = typer.Option(
+        "incremental",
+        "--mode",
+        help="Sync mode: 'incremental' (newest 5 pages + early-stop) or 'full' (up to 200 pages / no early-stop).",
+    ),
     concurrency: int = typer.Option(
         5,
         "--concurrency",
@@ -183,7 +188,7 @@ def fetch(
         help="Concurrent portals via asyncio.Semaphore (one host is serialized).",
     ),
 ) -> None:
-    """Fetch new/updated tenders concurrently with adaptive batching and early-stop."""
+    """Fetch new/updated tenders concurrently with adaptive batching and sync mode."""
     import asyncio
     from urllib.parse import urlparse
 
@@ -193,9 +198,13 @@ def fetch(
     if not source and not all_sources:
         typer.echo("Pass a source id or --all")
         raise typer.Exit(2)
+    mode_norm = mode.strip().lower()
+    if mode_norm not in ("incremental", "full"):
+        typer.echo("Invalid --mode: choose 'incremental' or 'full'")
+        raise typer.Exit(2)
     store = _store()
     tracker = _health_tracker()
-    known_ids = set(store._state.keys())
+    known_ids = None if mode_norm == "full" else set(store._state.keys())
     totals = {"fetched": 0, "new": 0, "changed": 0}
     summary: dict[str, str] = {}
     order: list[str] = []
@@ -207,6 +216,18 @@ def fetch(
         if adapter is None:
             typer.secho(f"{cfg.id}: skipped ({cfg.declared_status if cfg.enabled else 'DISABLED'})", fg=typer.colors.YELLOW)
             continue
+        if mode_norm == "full":
+            if hasattr(adapter, "max_pages"):
+                adapter.max_pages = 200
+            if hasattr(adapter, "max_orgs"):
+                adapter.max_orgs = 200
+            if hasattr(adapter, "days_ahead"):
+                adapter.days_ahead = max(int(getattr(adapter, "days_ahead", 45)), 90)
+            if hasattr(adapter, "max_pages_per_day"):
+                adapter.max_pages_per_day = max(int(getattr(adapter, "max_pages_per_day", 4)), 25)
+        else:
+            if hasattr(adapter, "max_pages"):
+                adapter.max_pages = min(int(getattr(adapter, "max_pages", 5)), 5)
         order.append(cfg.id)
         host = urlparse(cfg.base_url).hostname or cfg.id
         tasks.append((host, (cfg, adapter, known_ids, limit)))
@@ -843,6 +864,10 @@ def _write_search_docs(
                 if tag.district and not rec.geography.district:
                     doc["district"] = tag.district
         docs.append(doc)
+    # cross-portal dedupe + EMD 2% estimated value fallback before sharding
+    from services.tender_index import deduplicate_index_docs
+
+    docs = deduplicate_index_docs(docs)
     # quality gate (spec 8/46): never overwrite a good dataset with an empty or collapsed one
     collapsed = previous is not None and previous > 0 and len(docs) < previous * (1 - max_drop)
     if not force and (not docs or collapsed):

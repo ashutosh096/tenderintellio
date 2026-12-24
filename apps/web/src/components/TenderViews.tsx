@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import { cleanTenderTitle, daysRemaining, formatINRCompact, formatDate, formatAuthority, formatTimeRemaining, isTenderClosed } from "../lib/format";
+import { cleanTenderTitle, daysRemaining, formatINRCompact, formatDate, formatAuthority, formatTimeRemaining, isTenderClosed, resolveEstimatedValue } from "../lib/format";
 import { classifyMarketCategory } from "../lib/filters";
+import { parseInrThreshold } from "../lib/match";
 import type { RecommendationTier, TenderDoc } from "../lib/types";
 import { DeadlineBadge, SourceBadge, StatusBadge } from "./Badges";
 import { extractMatchedSnippet, HighlightText } from "./HighlightText";
@@ -48,7 +49,14 @@ export function TenderRow({ doc, isNew, bookmarked, selected, match, onToggleBoo
       </td>
       <td className="hidden whitespace-nowrap px-3 py-2.5 text-xs text-ink-600 md:table-cell">{doc.state ?? "—"}</td>
       <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-ink-800">
-        {doc.value == null ? <span title="Value not disclosed" className="text-ink-400">—</span> : formatINRCompact(doc.value)}
+        {(() => {
+          const v = resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd);
+          return v.label ? (
+            <span title={v.estimatedFromEmd ? "Estimated at 50x EMD (2% rule)" : undefined}>{v.label}</span>
+          ) : (
+            <span title="Value not disclosed" className="text-ink-400">—</span>
+          );
+        })()}
       </td>
       <td className="whitespace-nowrap px-3 py-2.5 text-xs text-ink-600">
         <div>{formatDate(doc.closing_at)}</div>
@@ -170,8 +178,13 @@ export function TenderCard({
             {locationText}
           </span>
           <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2 py-0.5 font-semibold tabular-nums text-slate-800">
-            {doc.value == null ? "Refer Docs" : formatINRCompact(doc.value)}
+            {resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd).label ?? "Refer NIT Document"}
           </span>
+          {doc.emd != null && (
+            <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-medium text-indigo-800">
+              EMD: {formatINRCompact(doc.emd)}
+            </span>
+          )}
           <span className={`inline-flex items-center rounded-md border px-2 py-0.5 font-medium ${deadlineTone}`}>
             {doc.closing_at ? `${formatDate(doc.closing_at)} · ${countdownText}` : "Open notice"}
           </span>
@@ -237,6 +250,11 @@ export function DiscoverRowCard({
         ? "border-rose-200 bg-rose-50 text-rose-700"
         : "border-slate-200 bg-slate-50 text-slate-600";
 
+  const turnVal = parseInrThreshold(doc.extracted_eligibility?.turnover_requirement_text);
+  const expText = doc.extracted_eligibility?.experience_requirement_text;
+  const preqText = doc.extracted_eligibility?.prequalification_text ?? "";
+  const msmeBadge = /\b(?:msme|mse|startup|udyam)\b/i.test(preqText);
+
   return (
     <article
       data-testid="discover-row-card"
@@ -265,6 +283,30 @@ export function DiscoverRowCard({
               <HighlightText text={descSnippet} highlightRx={highlightRx} />
             </p>
           )}
+          {(doc.emd != null || turnVal != null || Boolean(expText) || msmeBadge) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {doc.emd != null && (
+                <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-800">
+                  EMD: {formatINRCompact(doc.emd)}
+                </span>
+              )}
+              {turnVal != null && (
+                <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-800">
+                  Turnover: {formatINRCompact(turnVal)}
+                </span>
+              )}
+              {expText && (
+                <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-medium text-sky-800">
+                  Experience Required
+                </span>
+              )}
+              {msmeBadge && (
+                <span className="rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
+                  MSME / Startup
+                </span>
+              )}
+            </div>
+          )}
           {searchMatch?.matched_fields && searchMatch.matched_fields.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="search-matched-fields">
               <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700">
@@ -286,7 +328,7 @@ export function DiscoverRowCard({
           {locationText}
         </span>
         <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold tabular-nums text-slate-800">
-          {doc.value != null ? formatINRCompact(doc.value) : "Refer Docs"}
+          {resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd).label ?? "Refer NIT Document"}
         </span>
         <span className={`inline-flex items-center rounded-md border px-2.5 py-1 font-medium ${countdownTone}`}>
           {doc.closing_at ? `${formatDate(doc.closing_at)} · ${countdownText}` : "Open notice"}

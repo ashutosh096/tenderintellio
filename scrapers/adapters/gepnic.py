@@ -138,6 +138,26 @@ class GePNICAdapter:
             policy_notes=cfg.policy_notes,
         )
         self._http = HttpClient(min_delay=self.meta.crawl_delay)
+        self._session_warmed = False
+
+    def _apply_browser_headers(self, *, referer: str | None = None) -> None:
+        client = getattr(self._http, "_client", None)
+        if client is not None and hasattr(client, "headers"):
+            client.headers.update({
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Referer": referer or self.app_url,
+            })
+
+    def _ensure_session(self) -> None:
+        if self._session_warmed:
+            return
+        self._session_warmed = True
+        self._apply_browser_headers(referer=self.meta.base_url)
+        try:
+            self._http.get(self.app_url)
+        except Exception:  # noqa: BLE001 - best-effort cookie warm-up (preserves mocked transports)
+            pass
 
     # -- public API ----------------------------------------------------------
 
@@ -196,6 +216,7 @@ class GePNICAdapter:
         return outcome
 
     def _listing_rows(self, outcome: FetchOutcome) -> Iterator[dict]:
+        self._ensure_session()
         for strategy in self.harvest:
             if strategy == "latest_active":
                 yield from self._fetch_listing(PAGE_LATEST_ACTIVE, outcome)
@@ -245,6 +266,7 @@ class GePNICAdapter:
     # -- harvest strategies ---------------------------------------------------
 
     def _fetch_listing(self, page_name: str, outcome: FetchOutcome) -> list[dict]:
+        self._apply_browser_headers()
         url = f"{self.app_url}?page={page_name}&service=page"
         res = self._http.get(url)
         if res.status_code != 200:
@@ -262,6 +284,7 @@ class GePNICAdapter:
 
     def _fetch_closing_by_date(self, outcome: FetchOutcome) -> list[dict]:
         """CAPTCHA-free window verified on CPPP ePublishing."""
+        self._apply_browser_headers()
         url = f"{self.app_url}?page={PAGE_CLOSING_BY_DATE}&service=page"
         res = self._http.get(url)
         if res.status_code != 200:
@@ -279,6 +302,7 @@ class GePNICAdapter:
 
     def _fetch_home_widget(self, outcome: FetchOutcome) -> list[dict]:
         """Always-open fallback: 10 latest tenders widget on the app root."""
+        self._apply_browser_headers(referer=self.meta.base_url)
         res = self._http.get(self.app_url)
         if res.status_code != 200:
             outcome.errors.append(f"home: HTTP {res.status_code}")
@@ -301,6 +325,7 @@ class GePNICAdapter:
         ever gated. Largest organisations are visited first so a capped run
         still covers most tenders.
         """
+        self._apply_browser_headers()
         list_url = f"{self.app_url}?page={PAGE_BY_ORGANISATION}&service=page"
         res = self._http.get(list_url)
         if res.status_code != 200:
@@ -323,6 +348,7 @@ class GePNICAdapter:
         for org in visit:
             visited += 1
             try:
+                self._apply_browser_headers(referer=list_url)
                 res = self._http.get(org["href"])
             except Exception as exc:  # noqa: BLE001 - one dropped connection must not lose the whole portal
                 outcome.degraded = True

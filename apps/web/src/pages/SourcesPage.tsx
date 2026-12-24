@@ -12,7 +12,7 @@ export type ScopeFilter = "ALL" | PortalScope;
 export interface ActivePortalDef {
   id: string;
   name: string;
-  category: "National" | "Central" | "State" | "PSU" | "Agency";
+  category: "National" | "Central" | "State" | "PSU" | "Agency" | "Multilateral";
   scope: PortalScope;
   url: string;
   region: string;
@@ -25,6 +25,9 @@ const RAW_PORTALS: ActivePortalDef[] = [
   { id: "central_browser", name: "Central Public Procurement Portal (eTenders / CPPP)", category: "Central", scope: "central", url: "https://etenders.gov.in/", region: "Central Govt" },
   { id: "defproc_browser", name: "Defence Procurement Portal (DefProc)", category: "Central", scope: "central", url: "https://defproc.gov.in/", region: "Ministry of Defence" },
   { id: "niua_tenders", name: "National Institute of Urban Affairs (NIUA)", category: "Agency", scope: "central", url: "https://niua.in/tenders", region: "New Delhi / Urban" },
+  { id: "nmcg_tenders", name: "National Mission for Clean Ganga (NMCG)", category: "Agency", scope: "central", url: "https://nmcg.nic.in/tenders.aspx", region: "Central / Water & River Rejuvenation" },
+  { id: "worldbank_india", name: "World Bank India Procurement Notices", category: "Multilateral", scope: "central", url: "https://projects.worldbank.org/en/projects-operations/procurement", region: "All-India (World Bank Funded)" },
+  { id: "afd_india", name: "AFD India Procurement Notices (dgMarket)", category: "Multilateral", scope: "central", url: "https://tenders-afd.dgmarket.com/tenders/brandedNoticeList.do?locationISO=in", region: "All-India (AFD Funded)" },
   { id: "bee_browser", name: "Bureau of Energy Efficiency (BEE)", category: "Agency", scope: "central", url: "https://beeindia.gov.in/", region: "Central / Energy" },
   { id: "niti_browser", name: "NITI Aayog", category: "Central", scope: "central", url: "https://www.niti.gov.in/", region: "Central Govt" },
   { id: "ndma_browser", name: "National Disaster Management Authority (NDMA)", category: "Central", scope: "central", url: "https://ndma.gov.in/", region: "Central / Disaster" },
@@ -51,6 +54,10 @@ const RAW_PORTALS: ActivePortalDef[] = [
   { id: "mahagenco_notices", name: "MahaGenco Tender Notices", category: "PSU", scope: "psu", url: "https://www.mahagenco.in/tenders", region: "Maharashtra Utility (Solar/Power)" },
   { id: "mahatransco_tenders", name: "MahaTransco (MSETCL) Active Tenders", category: "PSU", scope: "psu", url: "https://www.mahatransco.in/tenders/active", region: "Maharashtra Utility (Grid)" },
   { id: "msedcl_tenders", name: "MSEDCL (Mahadiscom) Supplier Tenders", category: "PSU", scope: "psu", url: "https://www.mahadiscom.in/en/supplier/tenders/", region: "Maharashtra Utility (Power)" },
+  { id: "sidbi_tenders", name: "SIDBI Tenders (robots.txt restricted)", category: "PSU", scope: "psu", url: "https://www.sidbi.in/en/tenders", region: "Central PSU / DFI" },
+  { id: "adb_india", name: "ADB India Procurement (WAF restricted)", category: "Multilateral", scope: "central", url: "https://www.adb.org/projects/tenders/country/india", region: "Multilateral" },
+  { id: "cpcb_tenders", name: "Central Pollution Control Board (CPCB)", category: "Agency", scope: "central", url: "https://cpcb.nic.in/tenders/", region: "Central / Environment" },
+  { id: "gepnic_cpwd", name: "CPWD eTenders (Custom JS Login Portal)", category: "Central", scope: "central", url: "https://etender.cpwd.gov.in/", region: "Central Works" },
 ];
 
 export const ACTIVE_PORTALS: ActivePortalDef[] = RAW_PORTALS.filter(
@@ -63,6 +70,7 @@ const CATEGORY_TONE: Record<ActivePortalDef["category"], string> = {
   State: "border-violet-200 bg-violet-50 text-violet-700",
   PSU: "border-indigo-200 bg-indigo-50 text-indigo-700",
   Agency: "border-amber-200 bg-amber-50 text-amber-700",
+  Multilateral: "border-teal-200 bg-teal-50 text-teal-700",
 };
 
 /** Public source-coverage dashboard across National, State-Level, and PSU procurement portals. */

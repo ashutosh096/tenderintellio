@@ -230,7 +230,10 @@ def extract_criteria_from_text(text: str, *, head_text: str | None = None) -> di
         (_FEE_RE, "tender_fee"),
     ):
         for m in pat.finditer(text):
-            snippet = _WS.sub(" ", m.group(1)).strip()
+            raw_snippet = _WS.sub(" ", m.group(1)).strip()
+            snippet = re.split(r"(?<!\bRs)(?<!\bNo)(?<!\bDt)(?<!\bCr)\.\s+(?=[A-Z])", raw_snippet, maxsplit=1)[0].strip()
+            if not snippet:
+                snippet = raw_snippet
             if re.match(r"^(?:is\s+)?(?:not\s+required|exempt|nil|na\b)", snippet, re.I):
                 continue
             amt = parse_amount(snippet)

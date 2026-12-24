@@ -11,6 +11,35 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from services.query_decomposer import (
+    decompose_query,
+    doc_matches_decomposed,
+    normalize_query_text,
+)
+
+_STATE_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("odisha", "orissa"),
+    ("uttarakhand", "uttaranchal"),
+    ("puducherry", "pondicherry"),
+    ("bengaluru", "bangalore"),
+    ("gurugram", "gurgaon"),
+    ("mumbai", "bombay"),
+    ("chennai", "madras"),
+    ("kolkata", "calcutta"),
+    ("jammu and kashmir", "j&k", "jammu & kashmir"),
+    ("delhi", "new delhi"),
+)
+
+
+def _state_variants(state_val: str) -> list[str]:
+    low = re.sub(r"\s+", " ", state_val.replace("&", " and ").strip().lower())
+    raw_low = state_val.strip().lower()
+    variants = {raw_low, low}
+    for grp in _STATE_ALIAS_GROUPS:
+        if low in grp or raw_low in grp:
+            variants.update(grp)
+    return sorted(v for v in variants if v)
+
 _CENTRAL_SOURCES = (
     "gem_browser",
     "gem_bids",
@@ -18,6 +47,9 @@ _CENTRAL_SOURCES = (
     "central_browser",
     "defproc_browser",
     "niua_tenders",
+    "nmcg_tenders",
+    "worldbank_india",
+    "afd_india",
     "nhai_tenders",
     "nhpc_tenders",
     "bee_browser",
@@ -25,6 +57,139 @@ _CENTRAL_SOURCES = (
     "ndma_browser",
     "cgwb_browser",
 )
+
+_GENERIC_REF_VALUES = {"", "unknown", "na", "n/a", "nil", "none", "tender", "notdisclosed"}
+_GENERIC_URL_ENDINGS = (
+    "/all-bids",
+    "/bidlists",
+    "/nicgep/app",
+    "/epublish/app",
+    "/eprocure/app",
+    "/tenders",
+    "/tenders/",
+)
+
+
+def apply_emd_value_fallback(doc: dict[str, Any]) -> dict[str, Any]:
+    """Compute estimated_value_inr = emd_inr * 50 when contract value is missing/zero."""
+    raw_val = doc.get("value")
+    raw_emd = doc.get("emd")
+    has_val = isinstance(raw_val, (int, float)) and float(raw_val) > 0
+    if not has_val and isinstance(raw_emd, (int, float)) and float(raw_emd) > 0:
+        doc["value"] = round(float(raw_emd) * 50.0, 2)
+        doc["value_estimated_from_emd"] = True
+    return doc
+
+
+def _doc_richness(doc: dict[str, Any]) -> tuple[int, int, str]:
+    score = 0
+    if isinstance(doc.get("value"), (int, float)) and float(doc["value"]) > 0 and not doc.get("value_estimated_from_emd"):
+        score += 3
+    if isinstance(doc.get("emd"), (int, float)) and float(doc["emd"]) > 0:
+        score += 2
+    if doc.get("documents"):
+        score += 3
+    if doc.get("evidence_chunks"):
+        score += 4
+    if doc.get("extracted_eligibility"):
+        score += 2
+    if doc.get("description"):
+        score += 1
+    if doc.get("closing_at"):
+        score += 1
+    src = str(doc.get("source") or "")
+    # Prefer primary direct sources over state CPPP mirrors on ties
+    tier = 2 if src in ("gem_browser", "gem_bids", "worldbank_india", "nmcg_tenders", "afd_india", "cppp_epublish") else 1
+    return (score, tier, str(doc.get("first_seen_at") or ""))
+
+
+def _dedupe_keys_for_doc(doc: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    closing_day = str(doc.get("closing_at") or "")[:10]
+    if closing_day:
+        for fld in ("ref", "tender_number"):
+            raw = str(doc.get(fld) or "").strip()
+            norm = re.sub(r"[^a-z0-9]+", "", raw.lower())
+            if len(norm) >= 6 and norm not in _GENERIC_REF_VALUES:
+                keys.append(f"ref:{norm}|{closing_day}")
+    raw_url = str(doc.get("url") or "").split("#", 1)[0].strip().rstrip("/").lower()
+    if (
+        raw_url
+        and "example." not in raw_url
+        and not any(raw_url.endswith(suffix.rstrip("/")) for suffix in _GENERIC_URL_ENDINGS)
+        and "page=" not in raw_url
+    ):
+        keys.append(f"url:{raw_url}")
+    return keys
+
+
+def deduplicate_index_docs(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate overlapping mirrors across portals using ref+closing_date or canonical URL."""
+    deduped: list[dict[str, Any]] = []
+    key_to_indices: dict[str, list[int]] = {}
+
+    for raw in docs:
+        if not isinstance(raw, dict):
+            continue
+        doc = apply_emd_value_fallback(dict(raw))
+        src = str(doc.get("source") or "")
+        keys = _dedupe_keys_for_doc(doc)
+        match_idx: int | None = None
+        for k in keys:
+            for cand_idx in key_to_indices.get(k, ()):
+                # Only collapse records across distinct overlapping portals (never collapse distinct same-portal IDs)
+                if str(deduped[cand_idx].get("source") or "") != src:
+                    match_idx = cand_idx
+                    break
+            if match_idx is not None:
+                break
+
+        if match_idx is None:
+            idx = len(deduped)
+            deduped.append(doc)
+            for k in keys:
+                key_to_indices.setdefault(k, []).append(idx)
+            continue
+
+        cur = deduped[match_idx]
+        if _doc_richness(doc) > _doc_richness(cur):
+            primary, secondary = doc, cur
+        else:
+            primary, secondary = cur, doc
+
+        # Preserve cross-portal provenance without inflating counts
+        seen_list = list(primary.get("also_seen_on") or [])
+        for alt in [secondary, *(secondary.get("also_seen_on") or [])]:
+            alt_src = alt.get("source")
+            if alt_src and alt_src != primary.get("source") and not any(x.get("source") == alt_src for x in seen_list):
+                seen_list.append({
+                    "source": alt_src,
+                    "url": alt.get("url"),
+                    "tender_number": alt.get("tender_number") or alt.get("ref"),
+                })
+        if seen_list:
+            primary["also_seen_on"] = seen_list
+
+        for fill_key in ("description", "authority", "state", "closing_at", "published_at", "emd", "fee", "ref", "tender_number"):
+            if not primary.get(fill_key) and secondary.get(fill_key):
+                primary[fill_key] = secondary[fill_key]
+        if (not primary.get("value") or primary.get("value_estimated_from_emd")) and secondary.get("value") and not secondary.get("value_estimated_from_emd"):
+            primary["value"] = secondary["value"]
+            primary.pop("value_estimated_from_emd", None)
+        if not primary.get("documents") and secondary.get("documents"):
+            primary["documents"] = secondary["documents"]
+        if not primary.get("evidence_chunks") and secondary.get("evidence_chunks"):
+            primary["evidence_chunks"] = secondary["evidence_chunks"]
+        if not primary.get("extracted_eligibility") and secondary.get("extracted_eligibility"):
+            primary["extracted_eligibility"] = secondary["extracted_eligibility"]
+        apply_emd_value_fallback(primary)
+        deduped[match_idx] = primary
+        for k in keys:
+            lst = key_to_indices.setdefault(k, [])
+            if match_idx not in lst:
+                lst.append(match_idx)
+
+    return deduped
 
 
 def _search_blob(row: dict[str, Any], pdf_text: str = "") -> str:
@@ -80,81 +245,6 @@ def _extract_pdf_text(data_dir: Path, row: dict[str, Any]) -> str:
     return joined[:24000]
 
 
-def _root_variants(tok: str) -> list[str]:
-    """Return safe singular/plural root forms without character-substitution fuzziness."""
-    low = tok.strip().lower()
-    if not low or not low.isalpha() or len(low) <= 2:
-        return [low] if low else []
-    out = [low]
-    if re.search(r"(?:ches|shes|xes|zes|sses)$", low):
-        out.append(low[:-2])
-    elif low.endswith("ies") and len(low) >= 5:
-        out.append(low[:-3] + "y")
-    elif re.search(r"[^aeiou]y$", low) and len(low) >= 4:
-        out.append(low[:-1] + "ies")
-    elif low.endswith("s") and not re.search(r"(?:ss|is|us|ias)$", low) and len(low) >= 4:
-        out.append(low[:-1])
-    elif re.search(r"(?:ch|sh|x|z)$", low):
-        out.append(low + "es")
-    elif not low.endswith("s"):
-        out.append(low + "s")
-    return list(dict.fromkeys(v for v in out if v))
-
-
-def _compile_term_regex(term: str) -> re.Pattern[str]:
-    """Compile a case-insensitive whole-word boundary regex allowing only exact plural/root forms."""
-    clean = term.strip()
-    low = clean.lower()
-    if re.fullmatch(r"[a-z]+", low):
-        n = len(low)
-        if n <= 2:
-            pat = re.escape(low)
-        elif re.search(r"(?:ches|shes|xes|zes|sses)$", low):
-            pat = re.escape(low[:-2]) + r"(?:es)?"
-        elif low.endswith("ies") and n >= 5:
-            pat = re.escape(low[:-3]) + r"(?:y|ies)"
-        elif re.search(r"[^aeiou]y$", low) and n >= 4:
-            pat = re.escape(low[:-1]) + r"(?:y|ies)"
-        elif low.endswith("s") and not re.search(r"(?:ss|is|us|ias)$", low) and n >= 4:
-            pat = re.escape(low[:-1]) + r"s?"
-        elif re.search(r"(?:ch|sh|x|z)$", low):
-            pat = re.escape(low) + r"(?:es)?"
-        elif not low.endswith("s"):
-            pat = re.escape(low) + r"s?"
-        else:
-            pat = re.escape(low)
-        return re.compile(rf"\b{pat}\b", re.IGNORECASE)
-    escaped = re.escape(clean)
-    return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.IGNORECASE)
-
-
-def _compile_keyword_groups(q: str, keywords: list[str] | None = None) -> list[list[re.Pattern[str]]]:
-    """Build compiled regex groups for chips (`keywords`) or whitespace-split query `q`."""
-    groups: list[list[re.Pattern[str]]] = []
-    if keywords:
-        for chip in keywords:
-            parts = [p for p in re.split(r"\s+", chip.strip()) if p]
-            if parts:
-                groups.append([_compile_term_regex(p) for p in parts])
-    if q.strip():
-        for tok in q.strip().split():
-            if tok.strip():
-                groups.append([_compile_term_regex(tok.strip())])
-    return groups
-
-
-def _doc_matches_groups(text: str, groups: list[list[re.Pattern[str]]], match_mode: str) -> bool:
-    if not groups:
-        return True
-    if match_mode.upper() == "OR":
-        return any(all(rx.search(text) for rx in grp) for grp in groups)
-    return all(all(rx.search(text) for rx in grp) for grp in groups)
-
-
-def _fts_tokens(q: str) -> list[str]:
-    return [tok for tok in re.findall(r"[A-Za-z0-9]{2,}", q.lower()) if tok not in {"and", "or", "not"}]
-
-
 def _matched_fields_for_row(
     row: dict[str, Any],
     pdf_text: str,
@@ -173,12 +263,11 @@ def _matched_fields_for_row(
         ("Keywords", " ".join(str(v) for v in (row.get("category"), row.get("ehm_category")) if v)),
         ("NIT PDF Text", pdf_text),
     ]
-    phrase_rx = _compile_term_regex(phrase) if phrase and len(phrase) >= 3 and " " not in phrase else None
     for label, txt in checks:
         if not txt:
             continue
-        low = txt.lower()
-        if (phrase_rx and phrase_rx.search(txt)) or (phrase and " " in phrase and phrase in low) or any(rx.search(txt) for rx in regexes):
+        norm_txt = normalize_query_text(txt)
+        if any(rx.search(norm_txt) for rx in regexes):
             labels.append(label)
     return labels
 
@@ -249,7 +338,7 @@ class TenderIndexStore:
                     return self._total_tenders, self._last_synced_at, st.st_mtime_ns
 
             rows_raw = json.loads(gzip.decompress(index_path.read_bytes()))
-            rows = rows_raw if isinstance(rows_raw, list) else []
+            rows = deduplicate_index_docs(rows_raw) if isinstance(rows_raw, list) else []
             self._rebuild_sqlite(rows)
             self._total_tenders = len(rows)
             self._last_synced_at = self._read_manifest_timestamp(index_path)
@@ -419,8 +508,10 @@ class TenderIndexStore:
                 )
                 params.extend(_CENTRAL_SOURCES)
             else:
-                clauses.append("LOWER(COALESCE(t.state, '')) = LOWER(?)")
-                params.append(st_val)
+                st_alts = _state_variants(st_val)
+                ph = ",".join("?" for _ in st_alts)
+                clauses.append(f"LOWER(COALESCE(t.state, '')) IN ({ph})")
+                params.extend(st_alts)
 
         if category.strip():
             cat_val = category.strip()
@@ -432,47 +523,48 @@ class TenderIndexStore:
         q_clean = q.strip()
         kw_list = [k.strip() for k in (keywords or []) if k and k.strip()]
         op_norm = "OR" if str(match_mode).strip().upper() == "OR" else "AND"
-        regex_groups = _compile_keyword_groups(q_clean, kw_list)
-        all_regexes = [rx for grp in regex_groups for rx in grp]
-        raw_pieces = [*kw_list, *(q_clean.split() if q_clean else [])]
-        tokens = _fts_tokens(" ".join(raw_pieces))
+        decomposed = decompose_query(q_clean, explicit_chips=kw_list)
+        all_regexes = [rx for grp in decomposed.alt_groups for rx in grp]
         safe_offset = max(0, offset)
 
-        # FTS5 field-weighted search using exact root/plural terms (no fuzzy edits),
-        # verified with strict whole-word boundary matching. Never pads with OR when match_mode=AND.
-        if regex_groups:
+        # FTS5 field-weighted search using Tier A / Tier B decomposed phrases + bi-directional synonyms,
+        # verified strictly with whole-word boundary matching. Never pads with OR when match_mode=AND.
+        if decomposed.alt_groups:
             conn = self._connect()
+            effective_op = op_norm
             try:
                 rows: list[sqlite3.Row] = []
                 base_where = f"AND {' AND '.join(clauses)}" if clauses else ""
-                if tokens:
-                    group_fts: list[str] = []
-                    for piece in raw_pieces:
-                        ptoks = _fts_tokens(piece)
-                        if not ptoks:
-                            continue
-                        sub_clauses = []
-                        for tok in ptoks:
-                            variants = _root_variants(tok)
-                            if len(variants) > 1:
-                                sub_clauses.append("(" + " OR ".join(f'"{v}"' for v in variants) + ")")
-                            else:
-                                sub_clauses.append(f'"{variants[0]}"')
-                        group_fts.append("(" + " AND ".join(sub_clauses) + ")" if len(sub_clauses) > 1 else sub_clauses[0])
-
-                    if group_fts:
-                        joiner = " OR " if op_norm == "OR" else " AND "
-                        match_expr = joiner.join(group_fts)
-                        sql = (
+                if decomposed.fts_clauses:
+                    joiner = " OR " if op_norm == "OR" else " AND "
+                    match_expr = joiner.join(decomposed.fts_clauses)
+                    sql = (
+                        "SELECT t.raw_json, t.pdf_text, "
+                        "bm25(tenders_fts, 10.0, 12.0, 10.0, 5.0, 6.0, 4.0, 3.0, 2.5, 2.0, 1.5) AS fts_rank "
+                        "FROM tenders_fts JOIN tenders t ON t.id = tenders_fts.id "
+                        f"WHERE tenders_fts MATCH ? {base_where} "
+                        "ORDER BY fts_rank ASC LIMIT 500"
+                    )
+                    rows = conn.execute(sql, [match_expr, *params]).fetchall()
+                    # For short 2-4 word natural queries (NOT explicit manual chips), if co-occurrence AND
+                    # has 0 matches in the corpus, match any meaningful whole-word term cleanly (ranking co-occurring highest).
+                    if (
+                        not rows
+                        and op_norm == "AND"
+                        and decomposed.tier == "short"
+                        and not kw_list
+                        and len(decomposed.fts_clauses) >= 2
+                    ):
+                        effective_op = "OR"
+                        rows = conn.execute(
                             "SELECT t.raw_json, t.pdf_text, "
                             "bm25(tenders_fts, 10.0, 12.0, 10.0, 5.0, 6.0, 4.0, 3.0, 2.5, 2.0, 1.5) AS fts_rank "
                             "FROM tenders_fts JOIN tenders t ON t.id = tenders_fts.id "
                             f"WHERE tenders_fts MATCH ? {base_where} "
-                            "ORDER BY fts_rank ASC LIMIT 500"
-                        )
-                        rows = conn.execute(sql, [match_expr, *params]).fetchall()
+                            "ORDER BY fts_rank ASC LIMIT 500",
+                            [" OR ".join(decomposed.fts_clauses), *params],
+                        ).fetchall()
                 else:
-                    # Punctuation / short-code fallback (e.g. exact symbol/ID without >=2 alnum tokens)
                     where_only = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                     rows = conn.execute(
                         f"SELECT t.raw_json, t.pdf_text, -1.0 AS fts_rank FROM tenders t {where_only} LIMIT 500",
@@ -481,25 +573,27 @@ class TenderIndexStore:
             finally:
                 conn.close()
 
-            phrase = " ".join(raw_pieces).lower()
+            phrase = (decomposed.normalized or " ".join(c.label for c in decomposed.chips)).lower()
             ranked_records: list[tuple[float, dict[str, Any]]] = []
             max_bm25 = max((abs(float(r[2])) for r in rows), default=1.0) or 1.0
             for r in rows:
                 item = json.loads(r[0])
                 pdf_txt = str(r[1] or "")
-                blob = f"{_search_blob(item)} {pdf_txt}".lower()
-                if not _doc_matches_groups(blob, regex_groups, op_norm):
+                blob = normalize_query_text(f"{_search_blob(item)} {pdf_txt}").lower()
+                if not doc_matches_decomposed(blob, decomposed, effective_op):
                     continue
                 raw_rel = abs(float(r[2])) / max_bm25
                 tid_val = str(item.get("tender_number") or "").lower()
                 ref_val = str(item.get("ref") or "").lower()
-                title_val = str(item.get("title") or "").lower()
-                if phrase in (tid_val, ref_val, str(item.get("id") or "").lower()):
-                    raw_rel += 1.5
+                title_val = normalize_query_text(str(item.get("title") or "")).lower()
+                if phrase and phrase in (tid_val, ref_val, str(item.get("id") or "").lower()):
+                    raw_rel += 1.8
+                elif decomposed.phrase_boost_re and decomposed.phrase_boost_re.search(title_val):
+                    raw_rel += 1.2
                 elif len(phrase) >= 4 and phrase in title_val:
-                    raw_rel += 0.65
-                elif all(rx.search(title_val) for rx in all_regexes):
-                    raw_rel += 0.25
+                    raw_rel += 0.85
+                elif all(any(rx.search(title_val) for rx in grp) for grp in decomposed.alt_groups):
+                    raw_rel += 0.45
 
                 rel_norm = min(100.0, round(raw_rel * 55.0, 1))
                 fit_score = 0
@@ -544,6 +638,12 @@ class TenderIndexStore:
                 "offset": safe_offset,
                 "last_synced_at": last_synced_at,
                 "relaxed": False,
+                "decomposed_chips": [
+                    {"label": c.label, "aliases": c.aliases, "kind": c.kind}
+                    for c in decomposed.chips
+                ]
+                if decomposed.tier == "long"
+                else [],
                 "items": sliced,
             }
 
@@ -582,6 +682,138 @@ class TenderIndexStore:
             "relaxed": False,
             "items": items,
         }
+
+    def get_tender_row(self, tender_id: str) -> tuple[dict[str, Any], str] | None:
+        """Fetch raw JSON and indexed PDF text strictly for one exact tender_id."""
+        total_indexed, _, _ = self.ensure_fresh()
+        if total_indexed == 0 or not self.db_path.exists():
+            return None
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT raw_json, pdf_text FROM tenders WHERE id = ? LIMIT 1",
+                (tender_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return json.loads(row[0]), str(row[1] or "")
+        finally:
+            conn.close()
+
+    def invalidate_cache(self) -> None:
+        with self._lock:
+            self._loaded_sig = None
+
+    def upsert_live_tender(self, doc: dict[str, Any], *, pdf_text: str = "") -> dict[str, Any]:
+        """Insert or replace one live-fetched / uploaded tender across index JSON & SQLite."""
+        self.ensure_fresh()
+        cleaned = apply_emd_value_fallback(dict(doc))
+        tid = str(cleaned["id"])
+        # 1) Update canonical gzipped index list in data/indexes & apps/web/public/data/index
+        for idx_path in (
+            self.data_dir / "indexes" / "search-docs.json.gz",
+            self.root / "apps" / "web" / "public" / "data" / "index" / "search-docs.json.gz",
+            self.root / "apps" / "web" / "dist" / "data" / "index" / "search-docs.json.gz",
+        ):
+            if not idx_path.parent.exists():
+                continue
+            existing_rows: list[dict[str, Any]] = []
+            if idx_path.exists():
+                try:
+                    loaded = json.loads(gzip.decompress(idx_path.read_bytes()))
+                    if isinstance(loaded, list):
+                        existing_rows = [r for r in loaded if isinstance(r, dict) and r.get("id") != tid]
+                except Exception:  # noqa: BLE001
+                    existing_rows = []
+            slim_row = {
+                k: v
+                for k, v in cleaned.items()
+                if k not in ("changes", "documents", "evidence_chunks", "ai", "award", "portal", "fee", "pre_bid_meeting_at", "opening_at", "last_seen_at", "description", "extracted_eligibility")
+            }
+            existing_rows.insert(0, slim_row)
+            idx_path.write_bytes(gzip.compress(json.dumps(existing_rows, ensure_ascii=False).encode("utf-8"), mtime=0))
+
+        # 2) Write detail shard across data/details, public/data/details, and dist/data/details
+        prefix = tid[:2]
+        for shard_dir in (
+            self.data_dir / "details",
+            self.root / "apps" / "web" / "public" / "data" / "details",
+            self.root / "apps" / "web" / "dist" / "data" / "details",
+        ):
+            if not shard_dir.exists() and shard_dir != self.data_dir / "details":
+                continue
+            shard_dir.mkdir(parents=True, exist_ok=True)
+            shard_file = shard_dir / f"{prefix}.json"
+            shard_obj: dict[str, Any] = {}
+            if shard_file.exists():
+                try:
+                    shard_obj = json.loads(shard_file.read_text("utf-8"))
+                except Exception:  # noqa: BLE001
+                    shard_obj = {}
+            shard_obj[tid] = cleaned
+            shard_file.write_text(json.dumps(shard_obj, ensure_ascii=False), encoding="utf-8")
+
+        # 3) Upsert directly into live SQLite + FTS5 without waiting for full rebuild
+        resolved_pdf = pdf_text or _extract_pdf_text(self.data_dir, cleaned)
+        kw_blob = " ".join(
+            str(x)
+            for x in ([cleaned.get("category"), cleaned.get("ehm_category")] + list(cleaned.get("keywords") or []))
+            if x
+        )
+        with self._lock:
+            if not self.db_path.exists():
+                self._rebuild_sqlite([cleaned])
+            else:
+                conn = self._connect()
+                try:
+                    conn.execute("DELETE FROM tenders_fts WHERE id = ?", (tid,))
+                    conn.execute("DELETE FROM tenders WHERE id = ?", (tid,))
+                    conn.execute(
+                        "INSERT OR REPLACE INTO tenders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            tid,
+                            0,
+                            cleaned.get("title"),
+                            cleaned.get("authority"),
+                            cleaned.get("source"),
+                            cleaned.get("state"),
+                            cleaned.get("category"),
+                            cleaned.get("ehm_category"),
+                            cleaned.get("status"),
+                            cleaned.get("value") if isinstance(cleaned.get("value"), (int, float)) else None,
+                            cleaned.get("closing_at"),
+                            cleaned.get("published_at"),
+                            cleaned.get("first_seen_at"),
+                            _search_blob(cleaned, resolved_pdf),
+                            resolved_pdf,
+                            json.dumps(cleaned, ensure_ascii=False),
+                        ),
+                    )
+                    conn.execute(
+                        "INSERT INTO tenders_fts(id, title, tender_number, ref, description, keywords, authority, category, state, source, pdf_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            tid,
+                            str(cleaned.get("title") or ""),
+                            str(cleaned.get("tender_number") or ""),
+                            str(cleaned.get("ref") or ""),
+                            str(cleaned.get("description") or ""),
+                            kw_blob,
+                            str(cleaned.get("authority") or ""),
+                            str(cleaned.get("category") or ""),
+                            " ".join(str(x) for x in (cleaned.get("state"), cleaned.get("city"), cleaned.get("district")) if x),
+                            str(cleaned.get("source") or "").replace("_", " "),
+                            resolved_pdf,
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            index_path = self._resolve_index_path()
+            if index_path is not None and index_path.exists():
+                st = index_path.stat()
+                self._loaded_sig = (index_path, st.st_mtime_ns, st.st_size)
+                self._total_tenders = max(self._total_tenders, 1)
+        return cleaned
 
     def source_summary(self) -> dict[str, Any]:
         total_indexed, last_synced_at, index_mtime = self.ensure_fresh()

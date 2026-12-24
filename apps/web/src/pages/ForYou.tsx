@@ -6,7 +6,7 @@ import ExportModal from "../components/ExportModal";
 import { formatPortalLabel } from "../components/FilterBar";
 import { HighlightText } from "../components/HighlightText";
 import { exportTendersFile, type ExportTenderInput } from "../lib/excelExport";
-import { buildHighlightRegex, compileKeywordGroups, searchableText, textMatchesGroups } from "../lib/search";
+import { buildHighlightRegex, decomposeQuery, searchableText, textMatchesDecomposed } from "../lib/search";
 import {
   classifyEhmCategory,
   computeDeepFitScore,
@@ -15,7 +15,15 @@ import {
   type DeepFitScoreResult,
   type ProfileVerdictResult,
 } from "../lib/match";
-import { cleanTenderTitle, formatINRCompact, isTenderClosed, relativeDeadline } from "../lib/format";
+import {
+  DEFAULT_PAGE_SIZE,
+  normalizePageSize,
+  PaginationNav,
+  PaginationSummaryControls,
+  paginateSlice,
+  type PageSizeOption,
+} from "../components/PaginationBar";
+import { cleanTenderTitle, isTenderClosed, relativeDeadline, resolveEstimatedValue } from "../lib/format";
 import { useWorkspace, useSyncPrefs, type CompanyProfile } from "../lib/store";
 import type { RecommendationTier, TenderDoc } from "../lib/types";
 
@@ -143,17 +151,18 @@ export function computeForYouMatches(
   const autoHideExpired = params.autoHideExpired ?? true;
   const nowMs = params.nowMs ?? Date.now();
 
-  const keywordGroups = compileKeywordGroups(keywordChips, searchQuery);
+  const decomposed = decomposeQuery(searchQuery, keywordChips);
   const matchesSearch = (d: TenderDoc, matchedKeywords: string[]) => {
-    if (keywordGroups.length === 0) return true;
+    if (decomposed.altGroups.length === 0) return true;
     const hay = `${searchableText(d)} ${matchedKeywords.join(" ")}`;
-    return textMatchesGroups(hay, keywordGroups, matchOp);
+    return textMatchesDecomposed(hay, decomposed, matchOp);
   };
 
   const isExpired = (d: TenderDoc) => isTenderClosed(d.status, d.closing_at, nowMs);
 
+  // For You & Must File default strictly to Open Only so expired tenders never pollute active recommendations.
   const openAll: RankedForYouItem[] = docs
-    .filter((d) => (autoHideExpired ? !isExpired(d) && (d.status === "active" || d.status === "unknown") : true))
+    .filter((d) => (!isExpired(d) && (d.status === "active" || d.status === "unknown")) || (!autoHideExpired && !isExpired(d)))
     .map((d) => {
       const deep = computeDeepFitScore(d, profile);
       return {
@@ -551,9 +560,28 @@ export default function ForYou() {
     ],
   );
 
+  const rawPage = sp.get("page") ?? "1";
+  const perPage: PageSizeOption = normalizePageSize(sp.get("perPage") ?? DEFAULT_PAGE_SIZE);
+
+  const resetPageInUrl = () => {
+    if (!sp.has("page") || sp.get("page") === "1") return;
+    const next = new URLSearchParams(sp);
+    next.set("page", "1");
+    setSp(next, { replace: true });
+  };
+
+  const setPageInUrl = (nextPage: number, nextPerPage: PageSizeOption = perPage) => {
+    const next = new URLSearchParams(sp);
+    next.set("page", String(Math.max(1, nextPage)));
+    if (nextPerPage !== DEFAULT_PAGE_SIZE) next.set("perPage", String(nextPerPage));
+    else next.delete("perPage");
+    setSp(next);
+  };
+
   const handleSelectMode = (nextMode: ForYouViewMode) => {
     setViewMode(nextMode);
     setTierFilter(nextMode === "for_today" ? "RECOMMENDED" : "ALL");
+    resetPageInUrl();
   };
 
   const handleReset = () => {
@@ -561,20 +589,48 @@ export default function ForYou() {
     setTierFilter(viewMode === "for_today" ? "RECOMMENDED" : "ALL");
     setSelectedSource("ALL");
     setSelectedState("ALL");
+    resetPageInUrl();
   };
 
   const handleViewAll = () => {
     setViewMode("all");
     setTierFilter("ALL");
+    resetPageInUrl();
   };
 
-  const mustFileItems = visibleOpen.filter((x) => x.deep.recommendation_tier === "MUST_FILE");
-  const mayFileItems = visibleOpen.filter((x) => x.deep.recommendation_tier === "MAY_FILE");
-  const lowFitKeywordItems = visibleOpen.filter(
-    (x) =>
-      x.deep.recommendation_tier === "LOW_FIT" &&
-      (x.deep.matched_keywords.length > 0 || hasSearchFilter),
+  const orderedDisplayItems = useMemo(() => {
+    const must = visibleOpen.filter((x) => x.deep.recommendation_tier === "MUST_FILE");
+    const may = visibleOpen.filter((x) => x.deep.recommendation_tier === "MAY_FILE");
+    const low =
+      effectiveTierFilter === "ALL"
+        ? visibleOpen.filter(
+            (x) =>
+              x.deep.recommendation_tier === "LOW_FIT" &&
+              (x.deep.matched_keywords.length > 0 || hasSearchFilter),
+          )
+        : [];
+    return [...must, ...may, ...low];
+  }, [visibleOpen, effectiveTierFilter, hasSearchFilter]);
+
+  const { pageItems, page: currentPage, totalPages, startNum, endNum, total: totalDisplayCount } = useMemo(
+    () => paginateSlice(orderedDisplayItems, rawPage, perPage),
+    [orderedDisplayItems, rawPage, perPage],
   );
+
+  const mustFileItems = pageItems.filter((x) => x.deep.recommendation_tier === "MUST_FILE");
+  const mayFileItems = pageItems.filter((x) => x.deep.recommendation_tier === "MAY_FILE");
+  const lowFitKeywordItems = pageItems.filter((x) => x.deep.recommendation_tier === "LOW_FIT");
+
+  const totalMustCount = visibleOpen.filter((x) => x.deep.recommendation_tier === "MUST_FILE").length;
+  const totalMayCount = visibleOpen.filter((x) => x.deep.recommendation_tier === "MAY_FILE").length;
+  const totalLowCount =
+    effectiveTierFilter === "ALL"
+      ? visibleOpen.filter(
+          (x) =>
+            x.deep.recommendation_tier === "LOW_FIT" &&
+            (x.deep.matched_keywords.length > 0 || hasSearchFilter),
+        ).length
+      : 0;
 
   const forYouExportItems: ExportTenderInput[] = useMemo(
     () =>
@@ -662,14 +718,38 @@ export default function ForYou() {
         visibleCount={visibleOpen.length}
         options={options}
         onSelectMode={handleSelectMode}
-        onChangeVertical={setSelectedVertical}
-        onChangeTier={setTierFilter}
-        onChangeSource={setSelectedSource}
-        onChangeState={setSelectedState}
+        onChangeVertical={(v) => {
+          setSelectedVertical(v);
+          resetPageInUrl();
+        }}
+        onChangeTier={(t) => {
+          setTierFilter(t);
+          resetPageInUrl();
+        }}
+        onChangeSource={(s) => {
+          setSelectedSource(s);
+          resetPageInUrl();
+        }}
+        onChangeState={(st) => {
+          setSelectedState(st);
+          resetPageInUrl();
+        }}
         onReset={handleReset}
         onViewAll={handleViewAll}
         onOpenExport={() => setShowExportModal(true)}
       />
+
+      {totalDisplayCount > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <PaginationSummaryControls
+            startNum={startNum}
+            endNum={endNum}
+            total={totalDisplayCount}
+            perPage={perPage}
+            onChangePerPage={(nextSize) => setPageInUrl(1, nextSize)}
+          />
+        </div>
+      )}
 
       {hasSearchFilter && visibleOpen.length === 0 && closedRanked.length === 0 ? (
         <div className="mt-4 card p-6 text-center" data-testid="search-empty-state">
@@ -683,7 +763,7 @@ export default function ForYou() {
       ) : (
         <>
           <MatchGroup
-            title={`Must File (${mustThreshold}+) — ${mustFileItems.length}`}
+            title={`Must File (${mustThreshold}+) — ${totalMustCount}`}
             items={mustFileItems}
             highlightRx={highlightRx}
             emptyHint={
@@ -693,19 +773,26 @@ export default function ForYou() {
             }
           />
           <MatchGroup
-            title={`May File (${mayThreshold}–${mustThreshold - 1}) — ${mayFileItems.length}`}
+            title={`May File (${mayThreshold}–${mustThreshold - 1}) — ${totalMayCount}`}
             items={mayFileItems}
             highlightRx={highlightRx}
             emptyHint=""
           />
           {effectiveTierFilter === "ALL" && (
             <MatchGroup
-              title={`Other keyword matches (< ${mayThreshold}) — ${lowFitKeywordItems.length}`}
+              title={`Other keyword matches (< ${mayThreshold}) — ${totalLowCount}`}
               items={lowFitKeywordItems}
               highlightRx={highlightRx}
               emptyHint=""
             />
           )}
+          <div className="mt-5">
+            <PaginationNav
+              page={currentPage}
+              totalPages={totalPages}
+              onPageChange={(nextPage) => setPageInUrl(nextPage)}
+            />
+          </div>
         </>
       )}
       {closedRanked.length > 0 && (
@@ -811,7 +898,10 @@ export function MatchGroup({
                     <span className="mt-1 block text-xs text-ink-500">
                       <HighlightText text={doc.authority ?? ""} highlightRx={highlightRx} />
                       {doc.state ? ` · ${doc.state}` : ""}
-                      {doc.value != null ? ` · ${formatINRCompact(doc.value)}` : ""}
+                      {(() => {
+                        const valInfo = resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd);
+                        return valInfo.label ? ` · ${valInfo.label}` : "";
+                      })()}
                       {" · "}
                       {doc.closing_at ? relativeDeadline(doc.closing_at) : "Closing date not listed"}
                     </span>

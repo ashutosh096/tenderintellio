@@ -9,6 +9,7 @@ import type {
   AICitation,
   AuthorityContacts,
   EvidenceChunk,
+  IsolatedEligibilityPayload,
   JvConsortiumInfo,
   RequiredDocumentItem,
   TenderAIAnalysis,
@@ -16,6 +17,13 @@ import type {
 } from "./types";
 
 const analysisCache = new Map<string, TenderAIAnalysis>();
+
+export function invalidateTenderAnalysisCache(tenderId: string): void {
+  const prefix = `${tenderId}:`;
+  for (const key of Array.from(analysisCache.keys())) {
+    if (key.startsWith(prefix)) analysisCache.delete(key);
+  }
+}
 
 const SCOPE_RE = /\b(?:scope\s+of\s+work|objective|deliverables?|terms\s+of\s+reference|consultancy\s+services|preparation\s+of|study\s+on)\b/i;
 const PBG_RE = /([^\n.]{0,80}(?:performance\s+(?:bank\s+)?guarantee|performance\s+security|\bPBG\b)[^\n.]{0,160})/i;
@@ -606,8 +614,10 @@ export async function analyzeTender(
     });
     if (res.ok && res.headers.get("content-type")?.includes("application/json")) {
       const payload = (await res.json()) as TenderAIAnalysis;
-      analysisCache.set(key, payload);
-      return payload;
+      if (payload.tender_id === inputDoc.id) {
+        analysisCache.set(key, payload);
+        return payload;
+      }
     }
   } catch (err) {
     if (opts.signal?.aborted) throw err;
@@ -654,4 +664,50 @@ export async function askTenderQuestion(
 
   const { doc, chunks } = await resolveFullDocAndChunks(inputDoc, opts.signal);
   return analyzeTenderOffline(doc, chunks, profile, question);
+}
+
+/** Fetch isolated per-tender eligibility data keyed strictly by tenderId. */
+export async function fetchTenderEligibility(
+  tenderId: string,
+  signal?: AbortSignal,
+): Promise<IsolatedEligibilityPayload | null> {
+  try {
+    const res = await fetch(`/api/tenders/${encodeURIComponent(tenderId)}/eligibility`, {
+      signal,
+      cache: "no-store",
+      credentials: "include",
+    });
+    if (!res.ok || !res.headers.get("content-type")?.includes("application/json")) return null;
+    const payload = (await res.json()) as IsolatedEligibilityPayload;
+    if (payload.tender_id !== tenderId) return null;
+    return payload;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  }
+}
+
+/** Upload an official NIT PDF for a specific tender.id and extract structured eligibility criteria. */
+export async function uploadTenderNitPdf(
+  tenderId: string,
+  file: File,
+): Promise<IsolatedEligibilityPayload> {
+  const buf = await file.arrayBuffer();
+  const res = await fetch(`/api/tenders/${encodeURIComponent(tenderId)}/upload-pdf`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/pdf",
+      "X-Filename": encodeURIComponent(file.name || "uploaded-nit.pdf"),
+    },
+    body: buf,
+  });
+  const payload = (await res.json().catch(() => ({}))) as Partial<IsolatedEligibilityPayload> & {
+    error?: string;
+  };
+  if (!res.ok || payload.tender_id !== tenderId) {
+    throw new Error(payload.error || "Could not extract eligibility from uploaded NIT PDF.");
+  }
+  invalidateTenderAnalysisCache(tenderId);
+  return payload as IsolatedEligibilityPayload;
 }

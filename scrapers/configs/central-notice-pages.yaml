@@ -29,7 +29,7 @@ sources:
     base_url: https://niua.in/tenders
     region: Central Government
     state: Delhi
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
     max_pages: 1
@@ -41,7 +41,7 @@ sources:
     base_url: https://usdma.uk.gov.in/tenders-notices/
     region: Uttarakhand
     state: Uttarakhand
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
 
@@ -52,7 +52,7 @@ sources:
     base_url: https://asdma.assam.gov.in/document/tenders-0
     region: Assam
     state: Assam
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
 
@@ -63,7 +63,7 @@ sources:
     base_url: https://nhai.gov.in/nhai/node
     region: Central Government
     state: null
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
 
@@ -74,7 +74,7 @@ sources:
     base_url: https://www.osdma.org/all-tenders/
     region: Odisha
     state: Odisha
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
 
@@ -85,6 +85,83 @@ sources:
     base_url: https://www.nhpcindia.com/welcome/tender
     region: Central Government
     state: null
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
+
+  - id: nmcg_tenders
+    family: notice_pages
+    parser: nmcg
+    name: National Mission for Clean Ganga (NMCG) Tenders
+    base_url: https://nmcg.nic.in/tenders.aspx
+    region: Central Government
+    state: null
+    status: ACTIVE
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: worldbank_india
+    family: worldbank
+    name: World Bank India Procurement Notices
+    base_url: https://projects.worldbank.org
+    region: Central / Multilateral
+    state: null
+    status: ACTIVE
+    enabled: true
+    crawl_delay: 2.0
+    countrycode: IND
+    rows_per_page: 50
+    max_pages: 3
+
+  - id: afd_india
+    family: notice_pages
+    parser: afd
+    name: AFD India Procurement Notices (dgMarket)
+    base_url: https://tenders-afd.dgmarket.com/tenders/brandedNoticeList.do?locationISO=in
+    region: Central / Multilateral
+    state: All India
+    status: ACTIVE
+    enabled: true
+    crawl_delay: 4.0
+
+  - id: sidbi_tenders
+    family: notice_pages
+    parser: sidbi
+    name: SIDBI Tenders (Small Industries Development Bank of India)
+    base_url: https://www.sidbi.in/en/tenders
+    region: Central PSU / DFI
+    state: null
+    status: POLICY_RESTRICTED
+    enabled: false
+    crawl_delay: 4.0
+    policy_notes: >
+      sidbi.in/robots.txt explicitly specifies Disallow: /head/, blocking the
+      DataTables AJAX endpoint (/head/engine/json/JSONtender_front.php); disabled to comply.
+
+  - id: adb_india
+    family: notice_pages
+    parser: adb
+    name: Asian Development Bank (ADB) India Procurement
+    base_url: https://www.adb.org/projects/tenders/country/india
+    region: Multilateral
+    state: null
+    status: POLICY_RESTRICTED
+    enabled: false
+    crawl_delay: 4.0
+    policy_notes: >
+      adb.org/robots.txt returns HTTP 403 to crawler User-Agent and data.adb.org
+      serves a Cloudflare challenge; disabled cleanly without bypassing protections.
+
+  - id: cpcb_tenders
+    family: notice_pages
+    parser: cpcb
+    name: Central Pollution Control Board (CPCB) Tenders
+    base_url: https://cpcb.nic.in/tenders/
+    region: Central Government
+    state: null
+    status: EXPERIMENTAL
+    enabled: false
+    crawl_delay: 4.0
+    policy_notes: >
+      Live-tested 2026-12: cpcb.nic.in fails TLS intermediate certificate chain verification
+      (CERTIFICATE_VERIFY_FAILED) and /tenders/ times out; kept disabled until resolved.

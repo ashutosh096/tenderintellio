@@ -109,6 +109,10 @@ def build_adapter(cfg: SourceConfig, *, allow_policy_restricted: bool | None = N
         from scrapers.adapters.cppp_state import CpppStateAdapter
 
         return CpppStateAdapter(cfg)
+    if cfg.family == "worldbank":
+        from scrapers.adapters.worldbank import WorldBankAdapter
+
+        return WorldBankAdapter(cfg)
     raise ValueError(f"no adapter for family {cfg.family!r} ({cfg.id})")
 
 

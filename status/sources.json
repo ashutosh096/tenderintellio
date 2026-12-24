@@ -1,17 +1,33 @@
 {
-  "generated_at": "2026-12-24T06:30:39.797208+00:00",
+  "generated_at": "2026-12-24T13:12:55.656090+05:30",
   "sources": {
+    "afd_india": {
+      "status": "ACTIVE",
+      "last_issue": null,
+      "last_success": "2026-12-24T13:12:55.633454+05:30",
+      "last_attempt": "2026-12-24T13:12:55.633454+05:30",
+      "discovered_last_run": 1,
+      "new_last_run": 1,
+      "changed_last_run": 0,
+      "http_failures_total": 0,
+      "parser_failures_total": 1,
+      "latency_ms": 7992,
+      "parser_version": "notice-pages-0.1.0",
+      "name": "AFD India Procurement Notices (dgMarket)",
+      "region": "Central / Multilateral",
+      "policy_notes": null
+    },
     "asdma_tenders": {
       "status": "DEGRADED",
       "last_issue": null,
       "last_success": "2026-12-20T22:35:10.043822+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215630+05:30",
+      "last_attempt": "2026-12-24T12:55:59.952808+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
       "http_failures_total": 1,
       "parser_failures_total": 0,
-      "latency_ms": 5434,
+      "latency_ms": 6247,
       "parser_version": "notice-pages-0.1.0",
       "name": "Assam SDMA Tenders",
       "region": "Assam",
@@ -626,16 +642,16 @@
       "policy_notes": null
     },
     "mahagenco_notices": {
-      "status": "DEGRADED",
+      "status": "ACTIVE",
       "last_issue": null,
-      "last_success": "2026-12-22T01:07:55.172856+05:30",
-      "last_attempt": "2026-12-22T13:49:00.216799+05:30",
-      "discovered_last_run": 0,
-      "new_last_run": 0,
+      "last_success": "2026-12-24T12:57:17.723200+05:30",
+      "last_attempt": "2026-12-24T12:57:17.723200+05:30",
+      "discovered_last_run": 3,
+      "new_last_run": 3,
       "changed_last_run": 0,
       "http_failures_total": 0,
       "parser_failures_total": 0,
-      "latency_ms": 8577,
+      "latency_ms": 22451,
       "parser_version": "notice-pages-0.1.0",
       "name": "MahaGenco tender notices",
       "region": "Maharashtra",
@@ -644,14 +660,14 @@
     "mahatransco_tenders": {
       "status": "ACTIVE",
       "last_issue": null,
-      "last_success": "2026-12-22T13:40:30.584879+05:30",
-      "last_attempt": "2026-12-22T13:49:00.216844+05:30",
-      "discovered_last_run": 0,
-      "new_last_run": 0,
+      "last_success": "2026-12-24T12:57:52.255095+05:30",
+      "last_attempt": "2026-12-24T12:57:52.255095+05:30",
+      "discovered_last_run": 40,
+      "new_last_run": 40,
       "changed_last_run": 0,
       "http_failures_total": 17,
       "parser_failures_total": 59,
-      "latency_ms": 25139,
+      "latency_ms": 25324,
       "parser_version": "notice-pages-0.1.0",
       "name": "MahaTransco (MSETCL) active tenders",
       "region": "Maharashtra",
@@ -661,13 +677,13 @@
       "status": "DEGRADED",
       "last_issue": null,
       "last_success": "2026-12-22T01:21:33.338931+05:30",
-      "last_attempt": "2026-12-22T13:49:00.216873+05:30",
+      "last_attempt": "2026-12-24T12:58:20.499360+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
       "http_failures_total": 1,
       "parser_failures_total": 1,
-      "latency_ms": 17007,
+      "latency_ms": 18618,
       "parser_version": "notice-pages-0.1.0",
       "name": "MSEDCL (Mahadiscom) supplier tenders",
       "region": "Maharashtra",
@@ -677,47 +693,63 @@
       "status": "DEGRADED",
       "last_issue": null,
       "last_success": "2026-12-20T22:35:16.487316+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215672+05:30",
+      "last_attempt": "2026-12-24T12:56:07.400657+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
       "http_failures_total": 1,
       "parser_failures_total": 0,
-      "latency_ms": 4605,
+      "latency_ms": 5692,
       "parser_version": "notice-pages-0.1.0",
       "name": "NHAI Project & Tender Notices",
       "region": "Central Government",
       "policy_notes": null
     },
     "nhpc_tenders": {
-      "status": "DEGRADED",
+      "status": "ACTIVE",
       "last_issue": null,
-      "last_success": "2026-12-22T13:40:30.568403+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215754+05:30",
-      "discovered_last_run": 0,
-      "new_last_run": 0,
+      "last_success": "2026-12-24T12:56:52.739947+05:30",
+      "last_attempt": "2026-12-24T12:56:52.739947+05:30",
+      "discovered_last_run": 4,
+      "new_last_run": 4,
       "changed_last_run": 0,
       "http_failures_total": 0,
       "parser_failures_total": 0,
-      "latency_ms": 17841,
+      "latency_ms": 25313,
       "parser_version": "notice-pages-0.1.0",
       "name": "NHPC Active Tenders",
       "region": "Central Government",
       "policy_notes": null
     },
     "niua_tenders": {
-      "status": "TEMPORARILY_BROKEN",
+      "status": "DEGRADED",
       "last_issue": "ConnectTimeout: timed out",
       "last_success": "2026-12-22T13:40:30.557130+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215480+05:30",
+      "last_attempt": "2026-12-24T12:55:17.306157+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
-      "http_failures_total": 1,
+      "http_failures_total": 2,
       "parser_failures_total": 0,
-      "latency_ms": 15020,
+      "latency_ms": 15073,
       "parser_version": "notice-pages-0.1.0",
       "name": "NIUA Tenders (National Institute of Urban Affairs)",
+      "region": "Central Government",
+      "policy_notes": null
+    },
+    "nmcg_tenders": {
+      "status": "ACTIVE",
+      "last_issue": null,
+      "last_success": "2026-12-24T12:53:58.807385+05:30",
+      "last_attempt": "2026-12-24T12:53:58.807385+05:30",
+      "discovered_last_run": 22,
+      "new_last_run": 22,
+      "changed_last_run": 0,
+      "http_failures_total": 0,
+      "parser_failures_total": 0,
+      "latency_ms": 4727,
+      "parser_version": "notice-pages-0.1.0",
+      "name": "National Mission for Clean Ganga (NMCG) Tenders",
       "region": "Central Government",
       "policy_notes": null
     },
@@ -725,13 +757,13 @@
       "status": "DEGRADED",
       "last_issue": null,
       "last_success": "2026-12-22T13:40:30.563171+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215709+05:30",
+      "last_attempt": "2026-12-24T12:56:23.245705+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
       "http_failures_total": 0,
       "parser_failures_total": 0,
-      "latency_ms": 10892,
+      "latency_ms": 13336,
       "parser_version": "notice-pages-0.1.0",
       "name": "Odisha SDMA All Tenders",
       "region": "Odisha",
@@ -1173,17 +1205,57 @@
       "status": "DEGRADED",
       "last_issue": null,
       "last_success": "2026-12-20T22:35:03.910457+05:30",
-      "last_attempt": "2026-12-22T13:49:00.215575+05:30",
+      "last_attempt": "2026-12-24T12:55:51.096806+05:30",
       "discovered_last_run": 0,
       "new_last_run": 0,
       "changed_last_run": 0,
       "http_failures_total": 1,
       "parser_failures_total": 0,
-      "latency_ms": 5069,
+      "latency_ms": 6035,
       "parser_version": "notice-pages-0.1.0",
       "name": "Uttarakhand SDMA Tenders & Notices",
       "region": "Uttarakhand",
       "policy_notes": null
+    },
+    "worldbank_india": {
+      "status": "ACTIVE",
+      "last_issue": null,
+      "last_success": "2026-12-24T12:54:40.885142+05:30",
+      "last_attempt": "2026-12-24T13:11:13.931617+05:30",
+      "discovered_last_run": 0,
+      "new_last_run": 0,
+      "changed_last_run": 0,
+      "http_failures_total": 0,
+      "parser_failures_total": 0,
+      "latency_ms": 5633,
+      "parser_version": "worldbank-v2-1",
+      "name": "World Bank India Procurement Notices",
+      "region": "Central / Multilateral",
+      "policy_notes": null
+    },
+    "sidbi_tenders": {
+      "status": "DISABLED",
+      "name": "SIDBI Tenders (Small Industries Development Bank of India)",
+      "region": "Central PSU / DFI",
+      "policy_notes": "sidbi.in/robots.txt explicitly specifies Disallow: /head/, blocking the DataTables AJAX endpoint (/head/engine/json/JSONtender_front.php); disabled to comply.\n"
+    },
+    "adb_india": {
+      "status": "DISABLED",
+      "name": "Asian Development Bank (ADB) India Procurement",
+      "region": "Multilateral",
+      "policy_notes": "adb.org/robots.txt returns HTTP 403 to crawler User-Agent and data.adb.org serves a Cloudflare challenge; disabled cleanly without bypassing protections.\n"
+    },
+    "cpcb_tenders": {
+      "status": "DISABLED",
+      "name": "Central Pollution Control Board (CPCB) Tenders",
+      "region": "Central Government",
+      "policy_notes": "Live-tested 2026-12: cpcb.nic.in fails TLS intermediate certificate chain verification (CERTIFICATE_VERIFY_FAILED) and /tenders/ times out; kept disabled until resolved.\n"
+    },
+    "gepnic_cpwd": {
+      "status": "DISABLED",
+      "name": "CPWD eTenders (Central Public Works Department)",
+      "region": "Central Government",
+      "policy_notes": "Live-tested 2026-12: etender.cpwd.gov.in does not serve /nicgep/app (HTTP 404) and uses a JS-encrypted login.html portal rather than public GePNIC listings.\n"
     },
     "mahatenders": {
       "status": "DISABLED",
@@ -1248,8 +1320,8 @@
         "source": "cppp_epublish",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:29:32.392904+00:00",
-        "latency_ms": 5880
+        "checked_at": "2026-12-23T06:22:15.944165+00:00",
+        "latency_ms": 4764
       }
     },
     "gem_bids": {
@@ -1276,8 +1348,8 @@
         "source": "gem_bids",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:29:38.281176+00:00",
-        "latency_ms": 8249
+        "checked_at": "2026-12-23T06:22:20.714868+00:00",
+        "latency_ms": 8264
       }
     },
     "gepnic_bel": {
@@ -1336,8 +1408,8 @@
         "source": "gepnic_bel",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:30:33.707604+00:00",
-        "latency_ms": 6089
+        "checked_at": "2026-12-23T06:23:15.708931+00:00",
+        "latency_ms": 7573
       }
     },
     "gepnic_jammu_kashmir": {
@@ -1396,8 +1468,8 @@
         "source": "gepnic_jammu_kashmir",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:30:18.446004+00:00",
-        "latency_ms": 15257
+        "checked_at": "2026-12-23T06:23:00.398859+00:00",
+        "latency_ms": 15306
       }
     },
     "gepnic_kerala": {
@@ -1456,8 +1528,8 @@
         "source": "gepnic_kerala",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:29:52.420368+00:00",
-        "latency_ms": 5405
+        "checked_at": "2026-12-23T06:22:34.591623+00:00",
+        "latency_ms": 5350
       }
     },
     "gepnic_madhya_pradesh": {
@@ -1516,8 +1588,8 @@
         "source": "gepnic_madhya_pradesh",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:29:57.829824+00:00",
-        "latency_ms": 15275
+        "checked_at": "2026-12-23T06:22:39.945144+00:00",
+        "latency_ms": 15543
       }
     },
     "gepnic_rajasthan": {
@@ -1576,8 +1648,8 @@
         "source": "gepnic_rajasthan",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:29:46.534507+00:00",
-        "latency_ms": 5881
+        "checked_at": "2026-12-23T06:22:28.982255+00:00",
+        "latency_ms": 5606
       }
     },
     "gepnic_uttarakhand": {
@@ -1636,8 +1708,8 @@
         "source": "gepnic_uttarakhand",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:30:13.109329+00:00",
-        "latency_ms": 5332
+        "checked_at": "2026-12-23T06:22:55.491587+00:00",
+        "latency_ms": 4904
       }
     },
     "ireps_works": {
@@ -1723,8 +1795,8 @@
         "source": "gepnic_punjab",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:24:49.234067+00:00",
-        "latency_ms": 15257
+        "checked_at": "2026-12-23T06:17:20.777582+00:00",
+        "latency_ms": 15251
       }
     },
     "gepnic_assam": {
@@ -1783,8 +1855,8 @@
         "source": "gepnic_assam",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:25:19.763344+00:00",
-        "latency_ms": 15537
+        "checked_at": "2026-12-23T06:17:51.318570+00:00",
+        "latency_ms": 15262
       }
     },
     "gepnic_himachal": {
@@ -1843,8 +1915,8 @@
         "source": "gepnic_himachal",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:25:04.495009+00:00",
-        "latency_ms": 15264
+        "checked_at": "2026-12-23T06:17:36.032552+00:00",
+        "latency_ms": 15282
       }
     },
     "gepnic_tamil_nadu": {
@@ -1903,8 +1975,8 @@
         "source": "gepnic_tamil_nadu",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:24:37.745895+00:00",
-        "latency_ms": 5940
+        "checked_at": "2026-12-23T06:17:10.598189+00:00",
+        "latency_ms": 5301
       }
     },
     "gepnic_odisha": {
@@ -1963,8 +2035,8 @@
         "source": "gepnic_odisha",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:24:43.690575+00:00",
-        "latency_ms": 5539
+        "checked_at": "2026-12-23T06:17:15.903032+00:00",
+        "latency_ms": 4871
       }
     },
     "gepnic_central_etenders": {
@@ -2143,8 +2215,8 @@
         "source": "gepnic_meghalaya",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:26:06.101173+00:00",
-        "latency_ms": 15486
+        "checked_at": "2026-12-23T06:18:37.165431+00:00",
+        "latency_ms": 15295
       }
     },
     "gepnic_nagaland": {
@@ -2203,8 +2275,8 @@
         "source": "gepnic_nagaland",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:26:21.592440+00:00",
-        "latency_ms": 15250
+        "checked_at": "2026-12-23T06:18:52.464444+00:00",
+        "latency_ms": 15312
       }
     },
     "gepnic_manipur": {
@@ -2245,8 +2317,8 @@
         "source": "gepnic_manipur",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:25:50.818945+00:00",
-        "latency_ms": 15278
+        "checked_at": "2026-12-23T06:18:21.867475+00:00",
+        "latency_ms": 15294
       }
     },
     "gepnic_arunachal": {
@@ -2305,8 +2377,8 @@
         "source": "gepnic_arunachal",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:26:36.846526+00:00",
-        "latency_ms": 15506
+        "checked_at": "2026-12-23T06:19:07.779984+00:00",
+        "latency_ms": 15512
       }
     },
     "gepnic_chandigarh": {
@@ -2365,8 +2437,8 @@
         "source": "gepnic_chandigarh",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:26:52.356715+00:00",
-        "latency_ms": 15261
+        "checked_at": "2026-12-23T06:19:23.296006+00:00",
+        "latency_ms": 15279
       }
     },
     "gepnic_lakshadweep": {
@@ -2425,8 +2497,8 @@
         "source": "gepnic_lakshadweep",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:27:22.871371+00:00",
-        "latency_ms": 4956
+        "checked_at": "2026-12-23T06:19:54.127171+00:00",
+        "latency_ms": 4829
       }
     },
     "gepnic_puducherry": {
@@ -2485,8 +2557,8 @@
         "source": "gepnic_puducherry",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:27:07.622177+00:00",
-        "latency_ms": 15245
+        "checked_at": "2026-12-23T06:19:38.578219+00:00",
+        "latency_ms": 15545
       }
     },
     "gepnic_tripura": {
@@ -2545,8 +2617,8 @@
         "source": "gepnic_tripura",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:25:35.305098+00:00",
-        "latency_ms": 15509
+        "checked_at": "2026-12-23T06:18:06.583974+00:00",
+        "latency_ms": 15280
       }
     },
     "gepnic_dnhdd": {
@@ -2605,7 +2677,7 @@
         "source": "gepnic_dnhdd",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:28:03.085747+00:00",
+        "checked_at": "2026-12-23T06:20:35.087205+00:00",
         "latency_ms": 15277
       }
     },
@@ -2665,8 +2737,8 @@
         "source": "gepnic_delhi",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:27:27.832399+00:00",
-        "latency_ms": 4717
+        "checked_at": "2026-12-23T06:19:58.959282+00:00",
+        "latency_ms": 5010
       }
     },
     "gepnic_iocl": {
@@ -2785,8 +2857,8 @@
         "source": "gepnic_defproc",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:28:23.203107+00:00",
-        "latency_ms": 4996
+        "checked_at": "2026-12-23T06:20:56.287278+00:00",
+        "latency_ms": 6260
       }
     },
     "gepnic_pmgsy": {
@@ -2845,8 +2917,8 @@
         "source": "gepnic_pmgsy",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:28:18.367193+00:00",
-        "latency_ms": 4832
+        "checked_at": "2026-12-23T06:20:50.368220+00:00",
+        "latency_ms": 5915
       }
     },
     "gepnic_cpcl": {
@@ -2965,14 +3037,13 @@
         "source": "gepnic_bhel",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:28:43.467094+00:00",
-        "latency_ms": 5687
+        "checked_at": "2026-12-23T06:21:17.859384+00:00",
+        "latency_ms": 5038
       }
     },
     "mahagenco_notices": {
       "history": [],
       "discovered_baseline": [
-        80,
         85,
         85,
         81,
@@ -3001,21 +3072,22 @@
         87,
         88,
         89,
-        10
+        10,
+        3
       ],
-      "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.216799+05:30",
+      "status": "ACTIVE",
+      "last_attempt": "2026-12-24T12:57:17.723200+05:30",
       "http_failures": 0,
       "parser_failures": 0,
-      "last_latency_ms": 8577,
+      "last_latency_ms": 22451,
       "parser_version": "notice-pages-0.1.0",
-      "last_success": "2026-12-22T01:07:55.172856+05:30",
-      "consecutive_failures": 3,
+      "last_success": "2026-12-24T12:57:17.723200+05:30",
+      "consecutive_failures": 0,
       "last_run": {
-        "at": "2026-12-22T13:49:00.216799+05:30",
+        "at": "2026-12-24T12:57:17.723200+05:30",
         "ok": true,
-        "discovered": 0,
-        "new": 0,
+        "discovered": 3,
+        "new": 3,
         "changed": 0,
         "captcha_hit": false,
         "issue": null
@@ -3024,8 +3096,8 @@
         "source": "mahagenco_notices",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:28:53.992648+00:00",
-        "latency_ms": 13873
+        "checked_at": "2026-12-23T06:21:28.413401+00:00",
+        "latency_ms": 23461
       }
     },
     "gepnic_ntpc": {
@@ -3182,15 +3254,15 @@
         18
       ],
       "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.216873+05:30",
+      "last_attempt": "2026-12-24T12:58:20.499360+05:30",
       "http_failures": 1,
       "parser_failures": 1,
-      "last_latency_ms": 17007,
+      "last_latency_ms": 18618,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-22T01:21:33.338931+05:30",
-      "consecutive_failures": 2,
+      "consecutive_failures": 3,
       "last_run": {
-        "at": "2026-12-22T13:49:00.216873+05:30",
+        "at": "2026-12-24T12:58:20.499360+05:30",
         "ok": true,
         "discovered": 0,
         "new": 0,
@@ -3202,8 +3274,8 @@
         "source": "msedcl_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:29:22.930668+00:00",
-        "latency_ms": 9457
+        "checked_at": "2026-12-23T06:22:06.918709+00:00",
+        "latency_ms": 9021
       }
     },
     "gepnic_coal_india": {
@@ -3262,8 +3334,8 @@
         "source": "gepnic_coal_india",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:28:28.203825+00:00",
-        "latency_ms": 15259
+        "checked_at": "2026-12-23T06:21:02.551407+00:00",
+        "latency_ms": 15304
       }
     },
     "s3waas_beed": {
@@ -3968,8 +4040,8 @@
         "source": "gepnic_jharkhand",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:27:32.553984+00:00",
-        "latency_ms": 15261
+        "checked_at": "2026-12-23T06:20:03.972551+00:00",
+        "latency_ms": 15543
       }
     },
     "s3waas_nagpur": {
@@ -4495,8 +4567,8 @@
         "source": "gepnic_gsl",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:28:49.158805+00:00",
-        "latency_ms": 4829
+        "checked_at": "2026-12-23T06:21:22.900780+00:00",
+        "latency_ms": 5509
       }
     },
     "s3waas_thane": {
@@ -4798,20 +4870,21 @@
       "history": [],
       "discovered_baseline": [
         20,
-        4
+        4,
+        40
       ],
       "status": "ACTIVE",
-      "last_attempt": "2026-12-22T13:49:00.216844+05:30",
+      "last_attempt": "2026-12-24T12:57:52.255095+05:30",
       "http_failures": 17,
       "parser_failures": 59,
-      "last_latency_ms": 25139,
+      "last_latency_ms": 25324,
       "parser_version": "notice-pages-0.1.0",
-      "consecutive_failures": 1,
+      "consecutive_failures": 0,
       "last_run": {
-        "at": "2026-12-22T13:49:00.216844+05:30",
+        "at": "2026-12-24T12:57:52.255095+05:30",
         "ok": true,
-        "discovered": 0,
-        "new": 0,
+        "discovered": 40,
+        "new": 40,
         "changed": 0,
         "captcha_hit": false,
         "issue": null
@@ -4820,10 +4893,10 @@
         "source": "mahatransco_tenders",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:29:07.871329+00:00",
-        "latency_ms": 15055
+        "checked_at": "2026-12-23T06:21:51.879155+00:00",
+        "latency_ms": 15036
       },
-      "last_success": "2026-12-22T13:40:30.584879+05:30"
+      "last_success": "2026-12-24T12:57:52.255095+05:30"
     },
     "gepnic_west_bengal": {
       "history": [],
@@ -4881,8 +4954,8 @@
         "source": "gepnic_west_bengal",
         "ok": false,
         "error": "ConnectTimeout: timed out",
-        "checked_at": "2026-12-24T06:27:47.819764+00:00",
-        "latency_ms": 15262
+        "checked_at": "2026-12-23T06:20:19.519152+00:00",
+        "latency_ms": 15564
       }
     },
     "cppp_state": {
@@ -4930,8 +5003,8 @@
         "source": "cppp_state",
         "ok": false,
         "error": "expected CPPP listing markers missing",
-        "checked_at": "2026-12-24T06:24:27.049531+00:00",
-        "latency_ms": 5949
+        "checked_at": "2026-12-23T06:17:00.177888+00:00",
+        "latency_ms": 5694
       }
     },
     "gepnic_central_eprocure": {
@@ -4989,8 +5062,8 @@
         "source": "gepnic_central_eprocure",
         "ok": false,
         "error": "captcha on landing page",
-        "checked_at": "2026-12-24T06:24:33.010704+00:00",
-        "latency_ms": 4730
+        "checked_at": "2026-12-23T06:17:05.881624+00:00",
+        "latency_ms": 4713
       },
       "last_success": "2026-11-25T03:51:10.389499+00:00"
     },
@@ -5006,16 +5079,16 @@
         10,
         9
       ],
-      "status": "TEMPORARILY_BROKEN",
-      "last_attempt": "2026-12-22T13:49:00.215480+05:30",
-      "http_failures": 1,
+      "status": "DEGRADED",
+      "last_attempt": "2026-12-24T12:55:17.306157+05:30",
+      "http_failures": 2,
       "parser_failures": 0,
-      "last_latency_ms": 15020,
+      "last_latency_ms": 15073,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-22T13:40:30.557130+05:30",
-      "consecutive_failures": 1,
+      "consecutive_failures": 2,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215480+05:30",
+        "at": "2026-12-24T12:55:17.306157+05:30",
         "ok": false,
         "discovered": 0,
         "new": 0,
@@ -5027,8 +5100,8 @@
         "source": "niua_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:23:35.448193+00:00",
-        "latency_ms": 6849
+        "checked_at": "2026-12-23T06:16:05.707366+00:00",
+        "latency_ms": 5625
       }
     },
     "usdma_tenders": {
@@ -5040,15 +5113,15 @@
         13
       ],
       "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.215575+05:30",
+      "last_attempt": "2026-12-24T12:55:51.096806+05:30",
       "http_failures": 1,
       "parser_failures": 0,
-      "last_latency_ms": 5069,
+      "last_latency_ms": 6035,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-20T22:35:03.910457+05:30",
-      "consecutive_failures": 3,
+      "consecutive_failures": 4,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215575+05:30",
+        "at": "2026-12-24T12:55:51.096806+05:30",
         "ok": true,
         "discovered": 0,
         "new": 0,
@@ -5060,8 +5133,8 @@
         "source": "usdma_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:23:42.302534+00:00",
-        "latency_ms": 4982
+        "checked_at": "2026-12-23T06:16:11.336660+00:00",
+        "latency_ms": 5418
       }
     },
     "asdma_tenders": {
@@ -5073,15 +5146,15 @@
         15
       ],
       "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.215630+05:30",
+      "last_attempt": "2026-12-24T12:55:59.952808+05:30",
       "http_failures": 1,
       "parser_failures": 0,
-      "last_latency_ms": 5434,
+      "last_latency_ms": 6247,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-20T22:35:10.043822+05:30",
-      "consecutive_failures": 3,
+      "consecutive_failures": 4,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215630+05:30",
+        "at": "2026-12-24T12:55:59.952808+05:30",
         "ok": true,
         "discovered": 0,
         "new": 0,
@@ -5093,8 +5166,8 @@
         "source": "asdma_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:23:47.289206+00:00",
-        "latency_ms": 5503
+        "checked_at": "2026-12-23T06:16:16.758664+00:00",
+        "latency_ms": 6168
       }
     },
     "nhai_tenders": {
@@ -5106,15 +5179,15 @@
         10
       ],
       "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.215672+05:30",
+      "last_attempt": "2026-12-24T12:56:07.400657+05:30",
       "http_failures": 1,
       "parser_failures": 0,
-      "last_latency_ms": 4605,
+      "last_latency_ms": 5692,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-20T22:35:16.487316+05:30",
-      "consecutive_failures": 3,
+      "consecutive_failures": 4,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215672+05:30",
+        "at": "2026-12-24T12:56:07.400657+05:30",
         "ok": true,
         "discovered": 0,
         "new": 0,
@@ -5126,8 +5199,8 @@
         "source": "nhai_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:23:52.797062+00:00",
-        "latency_ms": 5365
+        "checked_at": "2026-12-23T06:16:22.930878+00:00",
+        "latency_ms": 5752
       }
     },
     "osdma_tenders": {
@@ -5140,15 +5213,15 @@
         1
       ],
       "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.215709+05:30",
+      "last_attempt": "2026-12-24T12:56:23.245705+05:30",
       "http_failures": 0,
       "parser_failures": 0,
-      "last_latency_ms": 10892,
+      "last_latency_ms": 13336,
       "parser_version": "notice-pages-0.1.0",
       "last_success": "2026-12-22T13:40:30.563171+05:30",
-      "consecutive_failures": 1,
+      "consecutive_failures": 2,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215709+05:30",
+        "at": "2026-12-24T12:56:23.245705+05:30",
         "ok": true,
         "discovered": 0,
         "new": 0,
@@ -5160,8 +5233,8 @@
         "source": "osdma_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:23:58.166837+00:00",
-        "latency_ms": 11105
+        "checked_at": "2026-12-23T06:16:28.686785+00:00",
+        "latency_ms": 12630
       }
     },
     "nhpc_tenders": {
@@ -5172,21 +5245,22 @@
         50,
         50,
         3,
-        1
+        1,
+        4
       ],
-      "status": "DEGRADED",
-      "last_attempt": "2026-12-22T13:49:00.215754+05:30",
+      "status": "ACTIVE",
+      "last_attempt": "2026-12-24T12:56:52.739947+05:30",
       "http_failures": 0,
       "parser_failures": 0,
-      "last_latency_ms": 17841,
+      "last_latency_ms": 25313,
       "parser_version": "notice-pages-0.1.0",
-      "last_success": "2026-12-22T13:40:30.568403+05:30",
-      "consecutive_failures": 1,
+      "last_success": "2026-12-24T12:56:52.739947+05:30",
+      "consecutive_failures": 0,
       "last_run": {
-        "at": "2026-12-22T13:49:00.215754+05:30",
+        "at": "2026-12-24T12:56:52.739947+05:30",
         "ok": true,
-        "discovered": 0,
-        "new": 0,
+        "discovered": 4,
+        "new": 4,
         "changed": 0,
         "captcha_hit": false,
         "issue": null
@@ -5195,9 +5269,78 @@
         "source": "nhpc_tenders",
         "ok": true,
         "error": null,
-        "checked_at": "2026-12-24T06:24:09.276503+00:00",
-        "latency_ms": 17759
+        "checked_at": "2026-12-23T06:16:41.321378+00:00",
+        "latency_ms": 18846
       }
+    },
+    "nmcg_tenders": {
+      "history": [],
+      "discovered_baseline": [
+        22
+      ],
+      "status": "ACTIVE",
+      "last_attempt": "2026-12-24T12:53:58.807385+05:30",
+      "http_failures": 0,
+      "parser_failures": 0,
+      "last_latency_ms": 4727,
+      "parser_version": "notice-pages-0.1.0",
+      "last_success": "2026-12-24T12:53:58.807385+05:30",
+      "consecutive_failures": 0,
+      "last_run": {
+        "at": "2026-12-24T12:53:58.807385+05:30",
+        "ok": true,
+        "discovered": 22,
+        "new": 22,
+        "changed": 0,
+        "captcha_hit": false,
+        "issue": null
+      }
+    },
+    "worldbank_india": {
+      "history": [],
+      "discovered_baseline": [
+        60
+      ],
+      "status": "ACTIVE",
+      "last_attempt": "2026-12-24T13:11:13.931617+05:30",
+      "http_failures": 0,
+      "parser_failures": 0,
+      "last_latency_ms": 5633,
+      "parser_version": "worldbank-v2-1",
+      "last_success": "2026-12-24T12:54:40.885142+05:30",
+      "consecutive_failures": 1,
+      "last_run": {
+        "at": "2026-12-24T13:11:13.931617+05:30",
+        "ok": true,
+        "discovered": 0,
+        "new": 0,
+        "changed": 0,
+        "captcha_hit": false,
+        "issue": null
+      }
+    },
+    "afd_india": {
+      "history": [],
+      "discovered_baseline": [
+        1
+      ],
+      "status": "ACTIVE",
+      "last_attempt": "2026-12-24T13:12:55.633454+05:30",
+      "http_failures": 0,
+      "parser_failures": 1,
+      "last_latency_ms": 7992,
+      "consecutive_failures": 0,
+      "last_run": {
+        "at": "2026-12-24T13:12:55.633454+05:30",
+        "ok": true,
+        "discovered": 1,
+        "new": 1,
+        "changed": 0,
+        "captcha_hit": false,
+        "issue": null
+      },
+      "parser_version": "notice-pages-0.1.0",
+      "last_success": "2026-12-24T13:12:55.633454+05:30"
     }
   }
 }

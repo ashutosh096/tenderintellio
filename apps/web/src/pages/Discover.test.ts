@@ -460,5 +460,62 @@ describe("Discover horizontal row layout & single global search bar", () => {
     expect(chipAppHtml).toContain('data-testid="add-keyword-btn"');
     expect(chipAppHtml).toContain('data-testid="keyword-chips-bar"');
     expect(chipAppHtml).toContain("Match Any (OR)");
+
+    // Three-tier search: "developing a pipeline", "STP" <-> "Sewage Treatment Plant", SIDBI REOI decomposition, and no glue-word highlights
+    const { buildHighlightRegex, decomposeQuery } = await import("../lib/search");
+    const devPipeDocs: TenderDoc[] = [
+      {
+        ...sampleDocs[0],
+        id: "dev-1",
+        title: "Developing a Data Pipeline for Basin Runoff",
+        description: "End-to-end pipeline engineering",
+      },
+      {
+        ...sampleDocs[0],
+        id: "stp-1",
+        title: "Construction of 15 MLD Sewage Treatment Plant with O&M",
+        description: "Municipal sewerage infrastructure",
+      },
+      {
+        ...sampleDocs[0],
+        id: "sidbi-1",
+        title: "Technical Assistance Programme on Climate Adaptation Investments",
+        authority: "Small Industries Development Bank of India",
+      },
+    ];
+    const devIdx = buildIndex(devPipeDocs);
+    const devById = new Map(devPipeDocs.map((d) => [d.id, d]));
+
+    expect(searchHits(devIdx, devById, "developing a pipeline", "AND").map((h) => h.doc.id)).toEqual(["dev-1"]);
+    expect(searchHits(devIdx, devById, "STP", "AND").map((h) => h.doc.id)).toEqual(["stp-1"]);
+    expect(searchHits(devIdx, devById, "Operation and Maintenance", "AND").map((h) => h.doc.id)).toEqual(["stp-1"]);
+
+    const hlRx = buildHighlightRegex([], "developing a pipeline");
+    expect(hlRx).not.toBeNull();
+    expect("Developing".match(hlRx!)).toBeTruthy();
+    expect("a".match(hlRx!)).toBeNull();
+
+    const sidbiDecomp = decomposeQuery(
+      "Request for Expressions of Interest (REOI) Selection of Consultants for Technical Assistance Programme on Climate Adaptation Investments by Small Industries Development Bank of India (SIDBI)",
+    );
+    expect(sidbiDecomp.tier).toBe("long");
+    expect(sidbiDecomp.chips.map((c) => c.label)).toContain("SIDBI");
+    expect(searchHits(devIdx, devById, sidbiDecomp.normalized, "AND").map((h) => h.doc.id)).toEqual(["sidbi-1"]);
+
+    // FilterBar exposes explicit Open Only vs Include Closed toggle
+    const filterHtml = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/discover"] },
+        createElement(FilterBar, {
+          filters: { keywords: "" },
+          onChange: () => {},
+          onResetAll: () => {},
+        }),
+      ),
+    );
+    expect(filterHtml).toContain('data-testid="open-closed-toggle"');
+    expect(filterHtml).toContain("Open Only");
+    expect(filterHtml).toContain("Include Closed");
   });
 });

@@ -3,10 +3,10 @@ import { useParams, useNavigate } from "react-router-dom";
 import JSZip from "jszip";
 import { useData } from "../App";
 import { assetUrl } from "../lib/data";
-import { analyzeTender } from "../lib/api";
+import { analyzeTender, fetchTenderEligibility, uploadTenderNitPdf } from "../lib/api";
 import { isTenderSaved, toggleSaved, useWorkspace } from "../lib/store";
-import { cleanTenderTitle, formatAuthority, formatDate, formatINR, formatINRCompact, formatDateTime, isTenderClosed, relativeDeadline, timeAgo } from "../lib/format";
-import { getTopSimilarTenders, type SimilarTenderMatch } from "../lib/match";
+import { cleanTenderTitle, formatAuthority, formatDate, formatINR, formatINRCompact, formatDateTime, isTenderClosed, relativeDeadline, resolveEstimatedValue, timeAgo } from "../lib/format";
+import { getTopSimilarTenders, parseInrThreshold, type SimilarTenderMatch } from "../lib/match";
 import { useTenderDetails, type DetailsState } from "../lib/details";
 import { buildCsv, buildIcs, downloadBlob } from "../lib/export";
 import { ACTIVE_PORTALS } from "./SourcesPage";
@@ -14,7 +14,7 @@ import { SourceBadge, StatusBadge, EmptyState } from "../components/Badges";
 import InlineDocumentModal, { isPreviewableDoc, safeDocHref, type AttachedDoc } from "../components/InlineDocumentModal";
 import { StructuredAnswerBody } from "../components/AiPanel";
 import SimilarTenderDrawer from "../components/SimilarTenderDrawer";
-import type { TenderDoc, TenderAIAnalysis } from "../lib/types";
+import type { IsolatedEligibilityPayload, TenderDoc, TenderAIAnalysis } from "../lib/types";
 
 const TABS = ["overview", "eligibility", "documents", "timeline", "ai"] as const;
 type Tab = (typeof TABS)[number];
@@ -42,15 +42,44 @@ export default function TenderDetail({
     initialPage: number | null;
   }>({ open: false, initialIndex: 0, initialPage: null });
   const [selectedSimilar, setSelectedSimilar] = useState<TenderDoc | null>(null);
+  const [isolatedEligById, setIsolatedEligById] = useState<Record<string, IsolatedEligibilityPayload>>({});
   const {
-    docs: [doc],
+    docs: [baseDoc],
     state: detailState,
   } = useTenderDetails([byId.get(id)]);
+
+  const doc = useMemo(() => {
+    if (!baseDoc) return undefined;
+    const ov = isolatedEligById[baseDoc.id];
+    if (!ov || ov.tender_id !== baseDoc.id) return baseDoc;
+    return {
+      ...baseDoc,
+      value: ov.estimated_value_amount ?? baseDoc.value,
+      emd: ov.emd_amount ?? baseDoc.emd,
+      extracted_eligibility: ov.extracted_eligibility ?? baseDoc.extracted_eligibility,
+      documents: ov.documents && ov.documents.length > 0 ? ov.documents : baseDoc.documents,
+      evidence_chunks:
+        ov.evidence_chunks && ov.evidence_chunks.length > 0 ? ov.evidence_chunks : baseDoc.evidence_chunks,
+    };
+  }, [baseDoc, isolatedEligById]);
 
   useEffect(() => {
     setQuickDocModal({ open: false, initialIndex: 0, initialPage: null });
     setSelectedSimilar(null);
   }, [id]);
+
+  // Isolate per-tender server eligibility strictly by doc.id
+  useEffect(() => {
+    if (!baseDoc?.id) return;
+    const targetId = baseDoc.id;
+    const ctrl = new AbortController();
+    void fetchTenderEligibility(targetId, ctrl.signal).then((payload) => {
+      if (!ctrl.signal.aborted && payload && payload.tender_id === targetId) {
+        setIsolatedEligById((cur) => ({ ...cur, [targetId]: payload }));
+      }
+    });
+    return () => ctrl.abort();
+  }, [baseDoc?.id]);
 
   const similar = useMemo(() => {
     if (!doc) return [];
@@ -145,6 +174,7 @@ export default function TenderDetail({
       <div className="mt-4 min-h-64">
         {tab === "overview" && (
           <Overview
+            key={doc.id}
             doc={doc}
             docsCount={quickDocs.length}
             onOpenQuickDoc={() => setQuickDocModal({ open: true, initialIndex: 0, initialPage: null })}
@@ -152,8 +182,15 @@ export default function TenderDetail({
         )}
         {tab === "eligibility" && (
           <Eligibility
+            key={doc.id}
             doc={doc}
             detail={detailState}
+            isolatedEligibility={isolatedEligById[doc.id]?.tender_id === doc.id ? isolatedEligById[doc.id] : null}
+            onEligibilityUpdated={(payload) => {
+              if (payload.tender_id === doc.id) {
+                setIsolatedEligById((cur) => ({ ...cur, [doc.id]: payload }));
+              }
+            }}
             docsCount={quickDocs.length}
             onOpenQuickDoc={(docName, page) => {
               const target = (docName || "").trim().toLowerCase();
@@ -171,10 +208,11 @@ export default function TenderDetail({
             }}
           />
         )}
-        {tab === "documents" && <Documents doc={doc} detail={detailState} />}
-        {tab === "timeline" && <Timeline doc={doc} />}
+        {tab === "documents" && <Documents key={doc.id} doc={doc} detail={detailState} />}
+        {tab === "timeline" && <Timeline key={doc.id} doc={doc} />}
         {tab === "ai" && (
           <AiAnalysis
+            key={doc.id}
             doc={doc}
             detail={detailState}
             onOpenCitation={(docName, page) => {
@@ -237,7 +275,7 @@ export default function TenderDetail({
         Discovered {timeAgo(doc.first_seen_at)} · Last checked {timeAgo(doc.last_seen_at ?? doc.first_seen_at)} · Source portal {doc.portal ?? doc.source}. TenderIntellio is an independent
         open-source project and is not affiliated with the Government of India or any procurement authority. Always
         verify on the official portal before bidding.{" "}
-        <button className="text-accent-600 hover:underline" onClick={() => navigate("/")}>Back to briefing</button>
+        <button className="text-accent-600 hover:underline" onClick={() => navigate("/for-you")}>Back to For You</button>
       </p>
     </div>
   );
@@ -283,14 +321,20 @@ export function SmartHeaderSummary({ doc }: { doc: TenderDoc }) {
     >
       {/* 1. Tender Value */}
       <Fact label="Tender Value">
-        {doc.value != null ? (
-          <>
-            {formatINRCompact(doc.value)}
-            <span className="ml-1 text-[11px] font-normal text-slate-500">{formatINR(doc.value)}</span>
-          </>
-        ) : (
-          <span className="text-slate-600">Refer Docs</span>
-        )}
+        {(() => {
+          const resolved = resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd);
+          if (resolved.amount == null) {
+            return <span className="text-slate-600">Refer Docs</span>;
+          }
+          return resolved.estimatedFromEmd ? (
+            <span title="Estimated using standard 2% EMD rule (50 × EMD)">{resolved.label}</span>
+          ) : (
+            <>
+              {formatINRCompact(resolved.amount)}
+              <span className="ml-1 text-[11px] font-normal text-slate-500">{formatINR(resolved.amount)}</span>
+            </>
+          );
+        })()}
       </Fact>
 
       {/* 2. EMD Value */}
@@ -387,7 +431,11 @@ export function Overview({
     ["Category", doc.category, UNK],
     ["Type", doc.type, UNK],
     ["Location", [...new Set([doc.city, doc.district, doc.state])].filter(Boolean).join(", ") || null, UNK],
-    ["Estimated value", doc.value != null ? money(doc.value) : null, ND],
+    ["Estimated value", (() => {
+      const r = resolveEstimatedValue(doc.value, doc.emd, doc.value_estimated_from_emd);
+      if (r.amount == null) return null;
+      return r.estimatedFromEmd ? `${r.label} (${money(r.amount)})` : money(r.amount);
+    })(), ND],
     ["EMD", doc.emd != null ? money(doc.emd) : null, ND],
     ["Tender fee", doc.fee != null ? money(doc.fee) : null, ND],
     ["Published", dt(doc.published_at), ND],
@@ -762,26 +810,128 @@ export function extractTenderEligibilityBreakdown(doc: TenderDoc): TenderEligibi
 export function Eligibility({
   doc,
   detail,
+  isolatedEligibility = null,
+  onEligibilityUpdated,
   docsCount = 0,
   onOpenQuickDoc,
 }: {
   doc: TenderDoc;
   detail: DetailsState;
+  isolatedEligibility?: IsolatedEligibilityPayload | null;
+  onEligibilityUpdated?: (payload: IsolatedEligibilityPayload) => void;
   docsCount?: number;
   onOpenQuickDoc?: (documentTitle?: string, page?: number | null) => void;
 }) {
-  if (doc.ai === undefined && doc.extracted_eligibility === undefined && (doc.evidence_chunks?.length ?? 0) === 0 && detail !== "ready") {
-    return <DetailGate detail={detail} what="eligibility details" />;
-  }
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const serverElig =
+    isolatedEligibility && isolatedEligibility.tender_id === doc.id ? isolatedEligibility : null;
   const breakdown = extractTenderEligibilityBreakdown(doc);
+
+  const handleUploadFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
+      setUploadError("Please select a valid .pdf NIT document.");
+      return;
+    }
+    setUploading(true);
+    setUploadError(null);
+    setUploadSuccess(null);
+    try {
+      const updated = await uploadTenderNitPdf(doc.id, file);
+      if (updated.tender_id === doc.id) {
+        onEligibilityUpdated?.(updated);
+        setUploadSuccess(
+          `Extracted eligibility from ${updated.uploaded_filename || file.name} (${updated.pages_extracted ?? 1} page(s), ${updated.chunks_count} chunk(s)).`,
+        );
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to extract NIT PDF.");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  // Normalized Indian currency badges keyed strictly to this tender.id
+  const emdNorm = doc.emd != null
+    ? formatINRCompact(doc.emd)
+    : serverElig?.emd && serverElig.emd !== "Refer NIT Document"
+      ? serverElig.emd
+      : "Refer NIT Document";
+  const parsedTurnAmt =
+    serverElig?.turnover_amount ?? parseInrThreshold(breakdown.turnover.text);
+  const turnNorm = parsedTurnAmt != null
+    ? formatINRCompact(parsedTurnAmt)
+    : serverElig?.turnover_normalized && serverElig.turnover_normalized !== "Refer NIT Document"
+      ? serverElig.turnover_normalized
+      : "Refer NIT Document";
+  const expKnown =
+    breakdown.experience.text !== "Refer attached NIT" &&
+    breakdown.experience.text !== "Refer NIT Document";
+  const msmeActive =
+    serverElig?.msme_flag ||
+    /\b(?:msme|mse|udyam)\b/i.test(breakdown.msmeRelaxation.text);
+  const startupActive =
+    serverElig?.startup_flag ||
+    /\b(?:startup|dpiit)\b/i.test(breakdown.msmeRelaxation.text);
+  const jvStatus = serverElig?.jv_consortium.status ??
+    (/\bnot\s+(?:allowed|permitted)\b/i.test(breakdown.consortiumJv.text)
+      ? "Not Allowed"
+      : /\b(?:allowed|permitted)\b/i.test(breakdown.consortiumJv.text)
+        ? "Allowed"
+        : "Not Specified");
+
   const rows: { label: string; item: EligibilityClauseItem; mutedFallback?: string }[] = [
-    { label: "Minimum Annual Turnover", item: breakdown.turnover, mutedFallback: "Not specified in tender notice" },
-    { label: "Past Work Experience", item: breakdown.experience, mutedFallback: "Refer attached NIT" },
-    { label: "MSME / Startup Relaxation", item: breakdown.msmeRelaxation, mutedFallback: "Not specified in tender notice" },
+    {
+      label: "Minimum Annual Turnover",
+      item:
+        breakdown.turnover.text === "Not specified in tender notice" && serverElig?.turnover && serverElig.turnover !== "Refer NIT Document"
+          ? { text: serverElig.turnover }
+          : breakdown.turnover.text === "Not specified in tender notice"
+            ? { text: "Refer NIT Document" }
+            : breakdown.turnover,
+      mutedFallback: "Refer NIT Document",
+    },
+    {
+      label: "Past Work Experience",
+      item:
+        breakdown.experience.text === "Refer attached NIT" && serverElig?.experience && serverElig.experience !== "Refer NIT Document"
+          ? { text: serverElig.experience }
+          : breakdown.experience.text === "Refer attached NIT"
+            ? { text: "Refer NIT Document" }
+            : breakdown.experience,
+      mutedFallback: "Refer NIT Document",
+    },
+    {
+      label: "MSME / Startup Relaxation",
+      item:
+        breakdown.msmeRelaxation.text === "Not specified in tender notice" && serverElig?.msme_summary
+          ? { text: serverElig.msme_summary }
+          : breakdown.msmeRelaxation.text === "Not specified in tender notice"
+            ? { text: "Refer NIT Document" }
+            : breakdown.msmeRelaxation,
+      mutedFallback: "Refer NIT Document",
+    },
     { label: "Technical / OEM & Certifications", item: breakdown.technicalCertifications },
-    { label: "Consortium / Joint Venture (JV)", item: breakdown.consortiumJv, mutedFallback: "Not specified in tender notice (verify ITB)" },
+    {
+      label: "Consortium / Joint Venture (JV)",
+      item:
+        breakdown.consortiumJv.text === "Not specified in tender notice (verify ITB)" && serverElig?.jv_consortium.summary
+          ? { text: `${serverElig.jv_consortium.status} — ${serverElig.jv_consortium.summary}`, page: serverElig.jv_consortium.page }
+          : breakdown.consortiumJv,
+      mutedFallback: "Not specified in tender notice (verify ITB)",
+    },
   ];
+
+  const additionalClauses =
+    breakdown.additionalClauses.length > 0
+      ? breakdown.additionalClauses
+      : (serverElig?.qualifications ?? []);
 
   const renderPageBadge = (item: EligibilityClauseItem) => {
     if (item.page == null) return null;
@@ -805,7 +955,126 @@ export function Eligibility({
   };
 
   return (
-    <div className="space-y-4" data-testid="tender-eligibility-criteria">
+    <div className="space-y-4" data-testid="tender-eligibility-criteria" data-tender-id={doc.id}>
+      {/* Per-Tender Eligibility Badges (EMD, Turnover, Experience, MSME/Startup/JV) */}
+      <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="eligibility-summary-badges">
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            emdNorm === "Refer NIT Document"
+              ? "border-slate-200 bg-slate-50 text-slate-600"
+              : "border-indigo-200 bg-indigo-50 text-indigo-800"
+          }`}
+        >
+          EMD: {emdNorm}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            turnNorm === "Refer NIT Document"
+              ? "border-slate-200 bg-slate-50 text-slate-600"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          Turnover: {turnNorm}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            expKnown
+              ? "border-sky-200 bg-sky-50 text-sky-800"
+              : "border-slate-200 bg-slate-50 text-slate-600"
+          }`}
+        >
+          Experience: {expKnown ? "Extracted" : "Refer NIT Document"}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            msmeActive
+              ? "border-teal-200 bg-teal-50 text-teal-800"
+              : "border-slate-200 bg-slate-50 text-slate-600"
+          }`}
+        >
+          MSME: {msmeActive ? "Exempt / Eligible" : "Refer NIT"}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            startupActive
+              ? "border-teal-200 bg-teal-50 text-teal-800"
+              : "border-slate-200 bg-slate-50 text-slate-600"
+          }`}
+        >
+          Startup: {startupActive ? "Exempt / Eligible" : "Refer NIT"}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-semibold ${
+            jvStatus === "Allowed"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : jvStatus === "Not Allowed"
+                ? "border-rose-200 bg-rose-50 text-rose-700"
+                : "border-slate-200 bg-slate-50 text-slate-600"
+          }`}
+        >
+          JV: {jvStatus === "Not Specified" ? "Refer NIT" : jvStatus}
+        </span>
+      </div>
+
+      {/* Upload NIT PDF to Extract Eligibility Dropzone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const dropped = e.dataTransfer.files?.[0];
+          void handleUploadFile(dropped);
+        }}
+        className={`card flex flex-wrap items-center justify-between gap-3 border-dashed px-4 py-3 text-xs transition ${
+          dragging ? "border-blue-500 bg-blue-50/70" : "border-slate-300 bg-slate-50/60"
+        }`}
+        data-testid="upload-nit-pdf-panel"
+      >
+        <div>
+          <p className="font-semibold text-slate-800">Upload NIT PDF to Extract Eligibility</p>
+          <p className="mt-0.5 text-slate-500">
+            Manually downloaded the official NIT PDF? Drop or select it to extract EMD, Turnover, Experience &amp; qualification clauses strictly for <span className="font-mono text-slate-700">{doc.id}</span>.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            data-testid="upload-nit-pdf-input"
+            onChange={(e) => void handleUploadFile(e.target.files?.[0])}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="upload-nit-pdf-btn"
+            className="btn btn-primary !py-1.5 text-xs disabled:opacity-50"
+          >
+            {uploading ? "Extracting PDF…" : "Upload NIT PDF to Extract Eligibility"}
+          </button>
+        </div>
+        {uploadError && (
+          <p role="alert" className="w-full rounded border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700">
+            {uploadError}
+          </p>
+        )}
+        {uploadSuccess && (
+          <p role="status" className="w-full rounded border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700" data-testid="upload-nit-pdf-success">
+            {uploadSuccess}
+          </p>
+        )}
+      </div>
+
+      {doc.ai === undefined && doc.extracted_eligibility === undefined && (doc.evidence_chunks?.length ?? 0) === 0 && detail === "loading" && !serverElig && (
+        <p className="text-xs text-ink-400" role="status">Loading indexed shard details for {doc.id}…</p>
+      )}
+
       <div className="card divide-y divide-ink-100 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 bg-ink-100/50 px-4 py-2.5">
           <span className="text-xs font-semibold uppercase tracking-wide text-ink-500">
@@ -838,9 +1107,9 @@ export function Eligibility({
         <div className="grid grid-cols-[12.5rem_1fr] gap-3 px-4 py-3 text-sm">
           <span className="font-medium text-ink-500">Additional Qualification Clauses</span>
           <div className="min-w-0">
-            {breakdown.additionalClauses.length > 0 ? (
+            {additionalClauses.length > 0 ? (
               <ul className="list-disc space-y-1.5 pl-4 text-ink-800">
-                {breakdown.additionalClauses.map((clause, idx) => (
+                {additionalClauses.map((clause, idx) => (
                   <li key={idx} className="leading-relaxed">
                     <span>{clause.text}</span>
                     {renderPageBadge(clause)}
@@ -849,7 +1118,7 @@ export function Eligibility({
               </ul>
             ) : (
               <span className="italic text-ink-400">
-                Refer attached NIT document for any additional site-specific qualification clauses.
+                Refer NIT Document or upload the PDF above to extract site-specific qualification clauses.
               </span>
             )}
           </div>
@@ -1894,6 +2163,7 @@ function AiAnalysis({
 
   useEffect(() => {
     const controller = new AbortController();
+    setAnalysis(null);
     setLoading(true);
     setError(null);
     void analyzeTender(doc, ws.profile, {

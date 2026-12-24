@@ -1,6 +1,6 @@
 import { stateKey, type ParsedQuery } from "./nlq";
 import { classifyEhmCategory } from "./match";
-import { compileKeywordGroups, docMatchesKeywordGroups, searchableText } from "./search";
+import { decomposeQuery, docMatchesDecomposed, searchableText } from "./search";
 import { effectiveTenderStatus, istMonthEnd } from "./format";
 import type { TenderDoc } from "./types";
 
@@ -56,6 +56,7 @@ export function classifyMarketCategory(d: TenderDoc): MarketCategory {
 export interface Filters extends ParsedQuery {
   keywordChips?: string[];
   matchOp?: "AND" | "OR";
+  includeClosed?: boolean;
   buyer?: string;
   exclude?: string;
   status?: string;
@@ -91,6 +92,7 @@ export function filtersFromSearchParams(sp: URLSearchParams): Filters {
     f.keywordChips = deduped;
   }
   if (sp.get("op")?.toLowerCase() === "or") f.matchOp = "OR";
+  if (sp.get("closed") === "1") f.includeClosed = true;
   if (sp.get("exclude")) f.exclude = sp.get("exclude")!;
   if (sp.get("buyer")) f.buyer = sp.get("buyer")!;
   if (sp.get("state")) f.state = sp.get("state")!;
@@ -128,6 +130,7 @@ export function filtersToSearchParams(f: Filters): URLSearchParams {
   if (f.keywords) sp.set("q", f.keywords);
   if (f.keywordChips && f.keywordChips.length > 0) sp.set("kw", f.keywordChips.join(","));
   if (f.matchOp === "OR") sp.set("op", "or");
+  if (f.includeClosed) sp.set("closed", "1");
   if (f.exclude) sp.set("exclude", f.exclude);
   if (f.buyer) sp.set("buyer", f.buyer);
   if (f.state) sp.set("state", f.state);
@@ -180,6 +183,11 @@ const CENTRAL_SOURCES = new Set([
   "central_browser",
   "defproc_browser",
   "niua_tenders",
+  "nmcg_tenders",
+  "worldbank_india",
+  "afd_india",
+  "live_url",
+  "uploaded_pdf",
   "nhai_tenders",
   "nhpc_tenders",
   "bee_browser",
@@ -232,14 +240,14 @@ export function passesStructure(d: TenderDoc, f: Filters, now = new Date()): boo
   return true;
 }
 
-/** Whole-word keyword filtering (used until the search index is ready). */
+/** Whole-word + Tier A/B decomposed keyword filtering (used until the search index is ready). */
 export function applyFilters(docs: TenderDoc[], f: Filters, now = new Date()): TenderDoc[] {
-  const groups = compileKeywordGroups(f.keywordChips ?? [], f.keywords ?? "");
+  const decomposed = decomposeQuery(f.keywords ?? "", f.keywordChips ?? []);
   const op = f.matchOp ?? "AND";
   return docs.filter((d) => {
     if (!passesStructure(d, f, now)) return false;
     if (valueVerdict(d, f) !== "ok") return false;
-    return docMatchesKeywordGroups(d, groups, op);
+    return docMatchesDecomposed(d, decomposed, op);
   });
 }
 

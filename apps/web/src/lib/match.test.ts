@@ -138,5 +138,43 @@ describe("matchTender", () => {
       const legacy = matchTender(noiseDoc, DEFAULT_EHM_PROFILE);
       expect(legacy.score).toBeLessThan(45);
     }
+
+    // Strict contiguous phrase matching (no single-word split like "water" on Waterproofing/Plumbing)
+    // and hard <= 45% cap when 0 exact/synonym profile phrase matches exist
+    for (const nonMatchTitle of [
+      "Waterproofing of Terrace Roof and Plumbing Pipeline Maintenance",
+      "Canteen Services and Catering Support for Office",
+      "Supply of Carbon brushes and Bearings",
+    ]) {
+      const d: TenderDoc = {
+        ...baseTender,
+        id: `nm-${nonMatchTitle.slice(0, 6)}`,
+        title: nonMatchTitle,
+        authority: "Ministry of Urban Affairs",
+        state: "Orissa",
+        closing_at: new Date(Date.now() + 20 * 86400_000).toISOString(),
+        value: 2_500_000,
+      };
+      const res = computeDeepFitScore(d, DEFAULT_EHM_PROFILE);
+      expect(res.matched_keywords).toEqual([]);
+      expect(res.fit_score).toBeLessThanOrEqual(45);
+      expect(res.recommendation_tier).toBe("LOW_FIT");
+    }
+
+    // Domain synonyms match real EHM tenders cleanly + Odisha/Orissa state alias
+    const lakeDoc: TenderDoc = {
+      ...baseTender,
+      id: "lake-1",
+      title: "DPR and Lake Rejuvenation & Pond Restoration Works",
+      state: "Orissa",
+      closing_at: new Date(Date.now() + 20 * 86400_000).toISOString(),
+      value: 5_000_000,
+    };
+    const lakeScore = computeDeepFitScore(lakeDoc, {
+      ...DEFAULT_EHM_PROFILE,
+      preferred_locations: ["Odisha"],
+    });
+    expect(lakeScore.matched_keywords.length).toBeGreaterThan(0);
+    expect(lakeScore.score_breakdown.find((p) => p.key === "geography_ticket")?.detail).toContain("Location matches");
   });
 });

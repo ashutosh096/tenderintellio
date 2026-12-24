@@ -247,8 +247,11 @@ def gem_docs_to_tenders(
     *,
     source_id: str = "gem_browser",
     listing_url: str = "https://bidplus.gem.gov.in/all-bids",
+    filter_relevant: bool = True,
 ) -> list[CanonicalTender]:
     """Convert raw GeM ``all-bids-data`` Solr docs into ``CanonicalTender`` records."""
+    from scrapers.adapters.gem import is_allowed_gem_doc
+
     cfg = SourceConfig.from_dict({
         "id": source_id,
         "family": "gem",
@@ -262,6 +265,8 @@ def gem_docs_to_tenders(
         tenders: list[CanonicalTender] = []
         seen: set[str] = set()
         for doc in docs:
+            if filter_relevant and not is_allowed_gem_doc(doc):
+                continue
             tender = adapter._doc_to_tender(doc)
             if tender is None:
                 continue
@@ -836,7 +841,11 @@ async def _fetch_gem_browser_concurrent(
     allow_prompt = not headless
 
     def _add_docs(items: list[dict]) -> None:
+        from scrapers.adapters.gem import is_allowed_gem_doc
+
         for item in items:
+            if not is_allowed_gem_doc(item):
+                continue
             bid = str(item.get("b_bid_number") or item.get("b_id") or "")
             if bid and bid in seen_bids:
                 continue
@@ -916,12 +925,12 @@ async def _fetch_gem_browser_concurrent(
                 for tp in tabs:
                     tab_pool.put_nowait(tp)
 
-                async def _query_gem_tab(search_bid: str, max_pages: int, start_page: int = 1) -> list[dict]:
+                async def _query_gem_tab(search_bid: str, max_pages: int, start_page: int = 1, by_type: str = "service") -> list[dict]:
                     async with sem:
                         tp = await tab_pool.get()
                         try:
                             return await tp.evaluate(
-                                """async ({ token, searchBid, maxPages, startPage }) => {
+                                """async ({ token, searchBid, maxPages, startPage, byType }) => {
                                     const out = [];
                                     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
                                     for (let p = startPage; p <= maxPages; p++) {
@@ -931,7 +940,7 @@ async def _fetch_gem_browser_concurrent(
                                                 param: { searchBid, searchType: "fullText" },
                                                 filter: {
                                                     bidStatusType: "ongoing_bids",
-                                                    byType: "all",
+                                                    byType: byType || "service",
                                                     highBidValue: "",
                                                     byEndDate: { from: "", to: "" },
                                                     sort: "Bid-Start-Date-Latest"
@@ -964,26 +973,26 @@ async def _fetch_gem_browser_concurrent(
                                     "searchBid": search_bid,
                                     "maxPages": max_pages,
                                     "startPage": start_page,
+                                    "byType": by_type,
                                 },
                             )
                         finally:
                             tab_pool.put_nowait(tp)
 
-                # Run targeted EHM keyword queries concurrently across 3 tabs
+                # Run targeted EHM keyword queries across Service, BOQ & Custom types concurrently
                 kw_batches = await asyncio.gather(
-                    *(_query_gem_tab(kw, 2, 1) for kw in EHM_GEM_KEYWORDS)
+                    *(_query_gem_tab(kw, 2, 1, "all") for kw in EHM_GEM_KEYWORDS)
                 )
                 for batch in kw_batches:
                     _add_docs(batch or [])
 
-                # Adaptive step-down (20 -> 15 -> 10 -> 5 -> 2 converted to page chunks) for latest bids
+                # Adaptive step-down for latest Service, BOQ, and Product Custom bids (skipping standard commodity/RC)
                 remaining = max(0, limit - len(captured_docs))
                 if remaining > 0:
-                    start_pg = 2 if captured_docs else 1
-                    end_pg = min(50, start_pg + ((remaining + 9) // 10))
+                    start_pg = 1
+                    end_pg = min(200, start_pg + ((remaining + 9) // 10))
                     page_ranges: list[tuple[int, int]] = []
                     cur_pg = start_pg
-                    # Adaptive page chunks (20 items=2 pages -> 15->10->5->2) spread across 3 tabs
                     step_sizes = [max(1, sz // 10) for sz in ADAPTIVE_BATCH_SIZES]
                     step_idx = 0
                     while cur_pg <= end_pg:
@@ -993,9 +1002,12 @@ async def _fetch_gem_browser_concurrent(
                         cur_pg = hi + 1
                         step_idx += 1
 
-                    gen_batches = await asyncio.gather(
-                        *(_query_gem_tab("", hi, lo) for lo, hi in page_ranges)
-                    )
+                    gen_tasks = [
+                        _query_gem_tab("", hi, lo, bt)
+                        for bt in ("service", "boq", "custom")
+                        for lo, hi in page_ranges
+                    ]
+                    gen_batches = await asyncio.gather(*gen_tasks)
                     for batch in gen_batches:
                         tenders_chunk = gem_docs_to_tenders(batch or [], source_id="gem_browser", listing_url=listing_url)
                         kept, stopped = apply_early_stop(
@@ -1035,7 +1047,11 @@ def _fetch_gem_browser(context, *, limit: int, allow_prompt: bool = False) -> li
     page = context.new_page()
 
     def _add_docs(items: list[dict]) -> None:
+        from scrapers.adapters.gem import is_allowed_gem_doc
+
         for item in items:
+            if not is_allowed_gem_doc(item):
+                continue
             bid = str(item.get("b_bid_number") or item.get("b_id") or "")
             if bid and bid in seen_bids:
                 continue
@@ -1085,7 +1101,7 @@ def _fetch_gem_browser(context, *, limit: int, allow_prompt: bool = False) -> li
                                     param: { searchBid: kw, searchType: "fullText" },
                                     filter: {
                                         bidStatusType: "ongoing_bids",
-                                        byType: "all",
+                                        byType: "service",
                                         highBidValue: "",
                                         byEndDate: { from: "", to: "" },
                                         sort: "Bid-Start-Date-Latest"
@@ -1133,7 +1149,7 @@ def _fetch_gem_browser(context, *, limit: int, allow_prompt: bool = False) -> li
                                     param: { searchBid: "", searchType: "fullText" },
                                     filter: {
                                         bidStatusType: "ongoing_bids",
-                                        byType: "all",
+                                        byType: "service",
                                         highBidValue: "",
                                         byEndDate: { from: "", to: "" },
                                         sort: "Bid-Start-Date-Latest"

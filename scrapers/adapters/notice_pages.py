@@ -49,6 +49,8 @@ AUTHORITIES = {
     "nhai": "National Highways Authority of India (NHAI)",
     "osdma": "Odisha State Disaster Management Authority (OSDMA)",
     "nhpc": "NHPC Limited (National Hydroelectric Power Corporation)",
+    "nmcg": "National Mission for Clean Ganga (NMCG)",
+    "afd": "Agence Française de Développement (AFD) — India",
 }
 
 _PDF_TS = re.compile(r"_(\d{14})\d{0,6}\.pdf$", re.I)
@@ -502,6 +504,83 @@ def parse_nhpc(html: str, base_url: str = "https://www.nhpcindia.com/welcome/ten
     return rows
 
 
+def parse_nmcg(html: str, base_url: str = "https://nmcg.nic.in/tenders.aspx") -> list[dict]:
+    """Parse NMCG tender table rows (S.No. | Subject | Published Date | Expiry Date | PDF)."""
+    tree = HTMLParser(html)
+    rows: list[dict] = []
+    for tr in tree.css("table tr"):
+        cells = tr.css("td")
+        if len(cells) < 4:
+            continue
+        sno = _text(cells[0])
+        if not sno or not re.match(r"^\d+$", sno):
+            continue
+        title = clean_text(_text(cells[1]), max_len=500)
+        published = parse_datetime(_text(cells[2]))
+        closing = parse_datetime(_text(cells[3])) if len(cells) >= 4 else None
+        link = tr.css_first("a[href]")
+        if not title or link is None:
+            continue
+        href = (link.attributes.get("href") or "").strip()
+        if not href:
+            continue
+        full_url = urljoin(base_url, href)
+        fname = unquote(urlparse(full_url).path).rsplit("/", 1)[-1].removesuffix(".pdf")
+        m_ref = re.search(r"\b((?:RFP|NIT)\s*No\.?\s*[:\-]?\s*[A-Za-z0-9./_-]+)", title, re.I)
+        tender_no = clean_text(m_ref.group(1), max_len=120) if m_ref else clean_text(fname, max_len=120)
+        docs = [{"title": title[:120], "type": "nit", "source_url": full_url}]
+        rows.append({
+            "title": title,
+            "published": published,
+            "closing": closing,
+            "url": full_url,
+            "tender_number": tender_no or None,
+            "documents": docs,
+        })
+    return rows
+
+
+def parse_afd(
+    html: str,
+    base_url: str = "https://tenders-afd.dgmarket.com/tenders/brandedNoticeList.do?locationISO=in",
+) -> list[dict]:
+    """Parse AFD dgMarket India notice table rows (Country | Notice Title | Published | Deadline)."""
+    tree = HTMLParser(html)
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for tr in tree.css("table tr"):
+        cells = tr.css("td")
+        if len(cells) < 4:
+            continue
+        country = _text(cells[0])
+        if country.lower() != "india":
+            continue
+        link = tr.css_first("a[href*='/tender/']") or tr.css_first("a[href]")
+        if link is None:
+            continue
+        title = clean_text(_text(link) or _text(cells[1]), max_len=500)
+        href = (link.attributes.get("href") or "").strip()
+        if not title or not href:
+            continue
+        full_url = urljoin(base_url, href)
+        if full_url in seen:
+            continue
+        seen.add(full_url)
+        published = parse_datetime(_text(cells[2]))
+        closing = parse_datetime(_text(cells[3]))
+        m_id = re.search(r"/tender/(\d+)", full_url)
+        tender_no = f"AFD-{m_id.group(1)}" if m_id else None
+        rows.append({
+            "title": title,
+            "published": published,
+            "closing": closing,
+            "url": full_url,
+            "tender_number": tender_no,
+            "country": country,
+        })
+    return rows
+
+
 # -- adapter -------------------------------------------------------------------
 
 class NoticePagesAdapter:
@@ -580,6 +659,10 @@ class NoticePagesAdapter:
             return bool(parse_osdma(html, self.cfg.base_url))
         if self.parser == "nhpc":
             return bool(parse_nhpc(html, self.cfg.base_url))
+        if self.parser == "nmcg":
+            return bool(parse_nmcg(html, self.cfg.base_url))
+        if self.parser == "afd":
+            return bool(parse_afd(html, self.cfg.base_url))
         return bool(parse_msedcl(html)[0])
 
     def _get(self, url: str, outcome: FetchOutcome) -> str | None:
@@ -828,4 +911,49 @@ class NoticePagesAdapter:
                 title=r["title"], official_url=r["url"], listing_url=url,
                 authority=self.authority, published=r["published"],
                 tender_number=r["tender_number"], department=r["location"], state=self.state,
+            ))
+
+    def _run_nmcg(self, outcome: FetchOutcome) -> None:
+        url = self.cfg.base_url
+        html = self._get(url, outcome)
+        if html is None:
+            return
+        rows = parse_nmcg(html, url)
+        if not rows:
+            outcome.degraded = True
+            outcome.notes.append("no tender rows parsed on nmcg.nic.in/tenders.aspx; layout may have changed")
+            return
+        for r in rows:
+            sid = unquote(urlparse(r["url"]).path).rsplit("/", 1)[-1].removesuffix(".pdf")
+            outcome.tenders.append(build_tender(
+                source=self.meta.source_code, portal=self.meta.base_url, source_id=sid,
+                title=r["title"], official_url=r["url"], listing_url=url,
+                authority=self.authority, published=r["published"], closing=r["closing"],
+                tender_number=r["tender_number"] or sid, state=self.state, documents=r["documents"],
+            ))
+
+    def _run_afd(self, outcome: FetchOutcome) -> None:
+        url = self.cfg.base_url
+        html = self._get(url, outcome)
+        if html is None:
+            return
+        rows = parse_afd(html, url)
+        if not rows:
+            outcome.degraded = True
+            outcome.notes.append("no India notices parsed from tenders-afd.dgmarket.com; layout may have changed")
+            return
+        for r in rows:
+            sid = r["tender_number"] or urlparse(r["url"]).path.rstrip("/").rsplit("/", 1)[-1]
+            outcome.tenders.append(build_tender(
+                source=self.meta.source_code,
+                portal="https://tenders-afd.dgmarket.com",
+                source_id=sid,
+                title=r["title"],
+                official_url=r["url"],
+                listing_url=url,
+                authority=self.authority,
+                published=r["published"],
+                closing=r["closing"],
+                tender_number=r["tender_number"],
+                state="All India",
             ))

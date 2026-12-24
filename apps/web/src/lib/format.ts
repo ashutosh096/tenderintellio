@@ -16,6 +16,37 @@ export function formatINRCompact(value: number | null | undefined): string {
   return formatINR(value);
 }
 
+/** Resolves contract value, falling back to EMD * 50 (2% rule) when value is missing/zero. */
+export function resolveEstimatedValue(
+  value: number | null | undefined,
+  emd: number | null | undefined,
+  valueEstimatedFromEmd?: boolean,
+): { amount: number | null; estimatedFromEmd: boolean; label: string | null } {
+  if (value != null && !Number.isNaN(value) && value > 0) {
+    if (valueEstimatedFromEmd) {
+      return {
+        amount: value,
+        estimatedFromEmd: true,
+        label: `~${formatINRCompact(value)} (Est. from EMD)`,
+      };
+    }
+    return {
+      amount: value,
+      estimatedFromEmd: false,
+      label: formatINRCompact(value),
+    };
+  }
+  if (emd != null && !Number.isNaN(emd) && emd > 0) {
+    const est = Math.round(emd * 50);
+    return {
+      amount: est,
+      estimatedFromEmd: true,
+      label: `~${formatINRCompact(est)} (Est. from EMD)`,
+    };
+  }
+  return { amount: null, estimatedFromEmd: false, label: null };
+}
+
 function trimZeros(n: number): string {
   const s = n.toFixed(2);
   return s.endsWith(".00") ? s.slice(0, -3) : s.replace(/0$/, "");

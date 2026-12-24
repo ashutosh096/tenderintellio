@@ -17,14 +17,21 @@ import { buildHighlightRegex, matchedFieldsForDoc } from "../lib/search";
 import { isRecentlyDiscovered, isTenderClosed } from "../lib/format";
 import ExportModal from "./ExportModal";
 import FilterBar from "./FilterBar";
+import LiveFetchModal, { type LiveFetchTab } from "./LiveFetchModal";
+import {
+  DEFAULT_PAGE_SIZE,
+  normalizePageSize,
+  PaginationNav,
+  PaginationSummaryControls,
+  paginateSlice,
+  type PageSizeOption,
+} from "./PaginationBar";
 import { DiscoverRowCard, TenderCard, type SearchMatchHint } from "./TenderViews";
 import { EmptyState, SkeletonRows } from "./Badges";
-import { updateWorkspace, useSyncPrefs, useWorkspace } from "../lib/store";
+import { updateWorkspace, useWorkspace } from "../lib/store";
 import { exportTendersFile, type ExportTenderInput } from "../lib/excelExport";
 import { ACTIVE_PORTALS } from "../pages/SourcesPage";
 import type { TenderDoc } from "../lib/types";
-
-const PAGE = 100;
 
 export type ResultsMode = "all" | "new" | "closing" | "changed";
 
@@ -105,12 +112,15 @@ export function DiscoverStatPills({
 export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   const [sp] = useSearchParams();
   const navigate = useNavigate();
-  const { docs, index, byId, loading, error } = useData();
+  const { docs, index, byId, loading, error, upsertLiveDoc } = useData();
   const ws = useWorkspace();
-  const syncPrefs = useSyncPrefs();
-  const [limit, setLimit] = useState(PAGE);
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [showExportModal, setShowExportModal] = useState(false);
+  const [liveFetchState, setLiveFetchState] = useState<{ open: boolean; tab: LiveFetchTab; value: string }>({
+    open: false,
+    tab: "id",
+    value: "",
+  });
   const [remoteHits, setRemoteHits] = useState<{
     query: string;
     items: (TenderDoc & { _search_match?: SearchMatchHint & { combined_score?: number } })[];
@@ -179,11 +189,13 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
     let base = docs;
     if (mode === "new" || filters.newToday) base = base.filter((d) => isRecentlyDiscovered(d.first_seen_at));
     if (mode === "changed" || filters.changed) base = base.filter((d) => d.corrigenda_count > 0);
-    if (syncPrefs.autoHideExpired && !filters.status && mode !== "changed" && !filters.changed) {
+    if (mode === "closing") {
+      base = base.filter(notExpired);
+    } else if (!filters.includeClosed && !filters.status && mode !== "changed" && !filters.changed) {
       base = base.filter(notExpired);
     }
     return base;
-  }, [docs, mode, filters.status, filters.newToday, filters.changed, syncPrefs.autoHideExpired]);
+  }, [docs, mode, filters.status, filters.includeClosed, filters.newToday, filters.changed]);
 
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -226,7 +238,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
 
       for (const item of activeBackend.items) {
         if (!noExtraStructureFilters && !localAllowedIds.has(item.id) && !byId.has(item.id)) continue;
-        if (syncPrefs.autoHideExpired && isTenderClosed(item.status, item.closing_at)) continue;
+        if (!filters.includeClosed && !filters.status && isTenderClosed(item.status, item.closing_at)) continue;
         seen.add(item.id);
         if (item._search_match) metaMap.set(item.id, item._search_match);
         merged.push(byId.get(item.id) ?? item);
@@ -268,14 +280,29 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
       indexed: r.indexed || Boolean(activeBackend),
       searchMetaById: metaMap,
     };
-  }, [scoped, effectiveFilters, effectiveSort, filters, rawQuery, keywordChips, matchOp, hasKeywordFilter, remoteHits, index, byId, ws.profile, syncPrefs.autoHideExpired]);
+  }, [scoped, effectiveFilters, effectiveSort, filters, rawQuery, keywordChips, matchOp, hasKeywordFilter, remoteHits, index, byId, ws.profile]);
 
   const stateKnown = useMemo(() => {
     const keys = new Set(docs.map((d) => stateKey(d.state)).filter(Boolean));
     return { any: keys.size > 0, has: (s: string) => keys.has(stateKey(s)) };
   }, [docs]);
 
-  useEffect(() => setLimit(PAGE), [results]);
+  const rawPage = sp.get("page") ?? "1";
+  const perPage: PageSizeOption = normalizePageSize(sp.get("perPage") ?? DEFAULT_PAGE_SIZE);
+  const { pageItems: visible, page: currentPage, totalPages, startNum, endNum, total: totalMatched } = useMemo(
+    () => paginateSlice(results, rawPage, perPage),
+    [results, rawPage, perPage],
+  );
+
+  // Reset ?page=1 automatically if current ?page exceeds totalPages after narrowing filters
+  useEffect(() => {
+    const parsedPage = Number.parseInt(rawPage, 10);
+    if (results.length > 0 && Number.isFinite(parsedPage) && parsedPage > totalPages) {
+      const next = new URLSearchParams(sp);
+      next.set("page", "1");
+      navigate(`?${next.toString()}`, { replace: true });
+    }
+  }, [rawPage, totalPages, results.length, sp, navigate]);
 
   const discoverExportItems: ExportTenderInput[] = useMemo(
     () => results.map((doc) => ({ doc })),
@@ -285,7 +312,6 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
   if (loading) return <SkeletonRows />;
 
   const isFresh = (doc: TenderDoc) => isRecentlyDiscovered(doc.first_seen_at);
-  const visible = results.slice(0, limit);
 
   const toggleBookmark = (id: string) =>
     updateWorkspace((cur) => {
@@ -296,7 +322,18 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
     });
 
   const applyFiltersUrl = (next: Filters) => {
-    navigate(`?${filtersToSearchParams(next).toString()}`);
+    const params = filtersToSearchParams(next);
+    if (perPage !== DEFAULT_PAGE_SIZE) params.set("perPage", String(perPage));
+    params.delete("page");
+    navigate(`?${params.toString()}`);
+  };
+
+  const setPageUrl = (nextPage: number, nextPerPage: PageSizeOption = perPage) => {
+    const params = new URLSearchParams(sp);
+    params.set("page", String(Math.max(1, nextPage)));
+    if (nextPerPage !== DEFAULT_PAGE_SIZE) params.set("perPage", String(nextPerPage));
+    else params.delete("perPage");
+    navigate(`?${params.toString()}`);
   };
 
   const resetAll = () => {
@@ -375,20 +412,40 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
 
       {/* Toolbar Row */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <p className="text-sm text-ink-600" role="status" data-testid="opportunities-count">
-          <b className="text-ink-900">{results.length.toLocaleString("en-IN")}</b> active tenders found
-          {searchDisplayLabel ? <> for “{searchDisplayLabel}”</> : null}
-          {relaxed && (
-            <span className="ml-2 text-xs text-accent-600">
-              · closest matches
-            </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-sm text-ink-600" role="status" data-testid="opportunities-count">
+            <b className="text-ink-900">{results.length.toLocaleString("en-IN")}</b> active tenders found
+            {searchDisplayLabel ? <> for “{searchDisplayLabel}”</> : null}
+            {relaxed && (
+              <span className="ml-2 text-xs text-accent-600">
+                · closest matches
+              </span>
+            )}
+            {hasKeywordFilter && !indexed && (
+              <span className="ml-2 text-xs text-ink-400">· loading index…</span>
+            )}
+          </p>
+          {results.length > 0 && (
+            <PaginationSummaryControls
+              startNum={startNum}
+              endNum={endNum}
+              total={totalMatched}
+              perPage={perPage}
+              onChangePerPage={(nextSize) => setPageUrl(1, nextSize)}
+            />
           )}
-          {hasKeywordFilter && !indexed && (
-            <span className="ml-2 text-xs text-ink-400">· loading index…</span>
-          )}
-        </p>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setLiveFetchState({ open: true, tab: "id", value: rawQuery })}
+            data-testid="open-live-fetch-modal"
+            className="btn !py-1.5 text-xs !border-blue-300 !bg-blue-50 font-semibold !text-blue-800 hover:!bg-blue-100"
+          >
+            + Fetch Live Tender
+          </button>
+
           <select
             aria-label="Sort by"
             value={effectiveSort}
@@ -466,6 +523,7 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
           mode={mode}
           searchQuery={hasKeywordFilter ? searchDisplayLabel : ""}
           onClearSearch={clearKeywords}
+          onOpenLiveFetch={(tab) => setLiveFetchState({ open: true, tab, value: rawQuery })}
           state={filters.state}
           stateKnown={filters.state ? stateKnown.has(filters.state) : true}
           anyState={stateKnown.any}
@@ -501,16 +559,23 @@ export default function ResultsList({ mode = "all" }: { mode?: ResultsMode }) {
         </div>
       )}
 
-      {results.length > visible.length && (
-        <div className="pt-2 text-center">
-          <p className="text-xs text-ink-400">
-            Showing {visible.length} of {results.length}. Refine filters to narrow down.
-          </p>
-          <button type="button" className="btn mt-2" onClick={() => setLimit((n) => n + PAGE)}>
-            Show more
-          </button>
-        </div>
-      )}
+      <PaginationNav
+        page={currentPage}
+        totalPages={totalPages}
+        onPageChange={(nextPage) => setPageUrl(nextPage)}
+      />
+
+      <LiveFetchModal
+        open={liveFetchState.open}
+        initialTab={liveFetchState.tab}
+        initialValue={liveFetchState.value}
+        onClose={() => setLiveFetchState((s) => ({ ...s, open: false }))}
+        onSuccess={(created) => {
+          upsertLiveDoc(created);
+          setLiveFetchState((s) => ({ ...s, open: false }));
+          navigate(`/tender/${created.id}`);
+        }}
+      />
 
       <ExportModal
         open={showExportModal}
@@ -538,6 +603,7 @@ function NoResults({
   mode,
   searchQuery,
   onClearSearch,
+  onOpenLiveFetch,
   state,
   stateKnown,
   anyState,
@@ -548,6 +614,7 @@ function NoResults({
   mode: ResultsMode;
   searchQuery?: string;
   onClearSearch?: () => void;
+  onOpenLiveFetch?: (tab: LiveFetchTab) => void;
   state?: string;
   stateKnown: boolean;
   anyState: boolean;
@@ -556,15 +623,42 @@ function NoResults({
   if (datasetEmpty) return <EmptyState title="No tender dataset published yet" hint="The daily ingestion has not produced data for this site yet." />;
   if (searchQuery) {
     return (
-      <div className="card p-6 text-center" data-testid="search-empty-state">
-        <p className="text-sm font-semibold text-ink-900">
-          No matching tenders found in your connected sources for &apos;{searchQuery}&apos;.
-        </p>
-        <p className="mt-1 text-xs text-ink-500">
-          Try another keyword, remove a keyword chip, or switch to Match Any (OR).
-        </p>
+      <div className="card space-y-3 p-6 text-center" data-testid="search-empty-state">
+        <div>
+          <p className="text-sm font-semibold text-ink-900">
+            No matching tenders found in your connected sources for &apos;{searchQuery}&apos;.
+          </p>
+          <p className="mt-1 text-xs text-ink-500">
+            Try another keyword, remove a keyword chip, switch to Match Any (OR), or fetch this tender live right now:
+          </p>
+        </div>
+        {onOpenLiveFetch && (
+          <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+            <button
+              type="button"
+              onClick={() => onOpenLiveFetch("id")}
+              className="btn !py-1.5 text-xs !border-blue-300 !bg-white font-semibold !text-blue-800 hover:!bg-blue-50"
+            >
+              Fetch by Tender ID
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLiveFetch("url")}
+              className="btn !py-1.5 text-xs !border-blue-300 !bg-white font-semibold !text-blue-800 hover:!bg-blue-50"
+            >
+              Fetch by Portal URL
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLiveFetch("pdf")}
+              className="btn !py-1.5 text-xs !border-blue-300 !bg-white font-semibold !text-blue-800 hover:!bg-blue-50"
+            >
+              Upload NIT / REOI PDF
+            </button>
+          </div>
+        )}
         {onClearSearch && (
-          <button type="button" onClick={onClearSearch} className="btn mt-3 text-xs">
+          <button type="button" onClick={onClearSearch} className="btn text-xs">
             Clear search
           </button>
         )}

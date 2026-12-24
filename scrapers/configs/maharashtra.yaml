@@ -11,7 +11,7 @@ sources:
     base_url: https://www.mahagenco.in/tenders
     region: Maharashtra
     state: Maharashtra
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
     window_days: 60        # publication time is only in the PDF filename; skip history
@@ -23,7 +23,7 @@ sources:
     base_url: https://www.mahatransco.in/tenders/active
     region: Maharashtra
     state: Maharashtra
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
     max_pages: 5           # 20 rows/page, offset pagination
@@ -35,7 +35,7 @@ sources:
     base_url: https://www.mahadiscom.in/en/supplier/tenders/
     region: Maharashtra
     state: Maharashtra
-    status: EXPERIMENTAL
+    status: ACTIVE
     enabled: true
     crawl_delay: 4.0
     max_pages: 3           # WordPress grid, 6 posts/page, /page/N/

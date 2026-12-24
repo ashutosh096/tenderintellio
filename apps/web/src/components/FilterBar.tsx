@@ -12,6 +12,11 @@ const PORTAL_LABELS: Record<string, string> = {
   defproc_browser: "DefProc",
   up_browser: "UP eTender",
   niua_tenders: "NIUA",
+  nmcg_tenders: "NMCG",
+  worldbank_india: "World Bank India",
+  afd_india: "AFD India",
+  live_url: "Live Portal Fetch",
+  uploaded_pdf: "Uploaded NIT PDF",
   nhpc_tenders: "NHPC",
   nhai_tenders: "NHAI",
   usdma_tenders: "USDMA",
@@ -166,6 +171,38 @@ export default function FilterBar({
         >
           ✧ New Today
         </button>
+
+        <div
+          className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5"
+          role="group"
+          aria-label="Open or closed tenders filter"
+          data-testid="open-closed-toggle"
+        >
+          <button
+            type="button"
+            onClick={() => set({ includeClosed: false, status: undefined })}
+            aria-pressed={!filters.includeClosed && !filters.status}
+            className={`rounded px-2.5 py-1 text-xs font-semibold transition ${
+              !filters.includeClosed && !filters.status
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Open Only
+          </button>
+          <button
+            type="button"
+            onClick={() => set({ includeClosed: true, status: undefined })}
+            aria-pressed={Boolean(filters.includeClosed)}
+            className={`rounded px-2.5 py-1 text-xs font-semibold transition ${
+              filters.includeClosed
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Include Closed
+          </button>
+        </div>
 
         <button
           type="button"

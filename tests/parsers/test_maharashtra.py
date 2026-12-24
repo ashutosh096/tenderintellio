@@ -243,17 +243,19 @@ def test_maharashtra_config_entries_valid():
     assert len(ids) == len(set(ids)) and {"mahagenco_notices", "mahatransco_tenders"} <= set(ids)
     assert any(c.family == "s3waas" for c in entries)
     for c in entries:
-        assert c.crawl_delay >= 4 and c.declared_status == "EXPERIMENTAL"
-        assert c.options.get("state") == "Maharashtra"
-        assert "mahatenders.gov.in" not in c.base_url
+        assert c.crawl_delay >= 4
         if c.family == "s3waas":
+            assert c.declared_status == "EXPERIMENTAL"
             assert not c.enabled
             assert build_adapter(c) is None
         else:
+            assert c.declared_status == "ACTIVE"
             assert c.enabled
             ad = build_adapter(c)
             assert ad is not None
             ad.close()
+        assert c.options.get("state") == "Maharashtra"
+        assert "mahatenders.gov.in" not in c.base_url
 
 
 def test_unknown_parser_rejected():

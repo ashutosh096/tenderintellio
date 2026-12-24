@@ -1,7 +1,7 @@
 import type { Filters } from "./filters";
 import { applyFilters, passesStructure, sortDocs, valueVerdict } from "./filters";
 import { parseQuery, type ParsedQuery } from "./nlq";
-import { searchHits, type TenderIndex } from "./search";
+import { decomposeQuery, searchHits, type TenderIndex } from "./search";
 import type { TenderDoc } from "./types";
 
 /**
@@ -29,7 +29,7 @@ export function runQuery(docs: TenderDoc[], f: Filters, ctx: QueryCtx, now = new
   const kw = f.keywords.trim();
   const chips = f.keywordChips ?? [];
   const matchOp = f.matchOp ?? "AND";
-  const finish = (ranked: TenderDoc[], indexed: boolean): QueryResult => {
+  const finish = (ranked: TenderDoc[], indexed: boolean, wasRelaxed = false): QueryResult => {
     const kept: TenderDoc[] = [];
     let hidden = 0;
     for (const d of ranked) {
@@ -37,7 +37,7 @@ export function runQuery(docs: TenderDoc[], f: Filters, ctx: QueryCtx, now = new
       if (v === "ok") kept.push(d);
       else if (v === "unknown") hidden++;
     }
-    return { docs: sortDocs(kept, f.sort), relaxed: false, hiddenUnknownValue: hidden, indexed };
+    return { docs: sortDocs(kept, f.sort), relaxed: wasRelaxed, hiddenUnknownValue: hidden, indexed };
   };
 
   if (!kw && chips.length === 0) {
@@ -52,10 +52,23 @@ export function runQuery(docs: TenderDoc[], f: Filters, ctx: QueryCtx, now = new
     return finish(strictDocs, false);
   }
 
-  const ranked = searchHits(ctx.index, ctx.byId, kw, matchOp, chips)
+  let ranked = searchHits(ctx.index, ctx.byId, kw, matchOp, chips)
     .map((h) => h.doc)
     .filter((d) => passesStructure(d, f, now));
-  return finish(ranked, true);
+
+  // For multi-word Tier A short queries typed naturally without explicit manual chips (e.g. "developing a pipeline"),
+  // if co-occurrence AND is empty, fall back strictly to whole-word matching across those meaningful words (never fuzzy typos).
+  let relaxed = false;
+  if (ranked.length === 0 && chips.length === 0 && matchOp === "AND") {
+    const decomp = decomposeQuery(kw);
+    if (decomp.tier === "short" && decomp.altGroups.length >= 2) {
+      ranked = searchHits(ctx.index, ctx.byId, kw, "OR", [])
+        .map((h) => h.doc)
+        .filter((d) => passesStructure(d, f, now));
+      relaxed = ranked.length > 0;
+    }
+  }
+  return finish(ranked, true, relaxed);
 }
 
 /** Layer NLQ-parsed hints under explicit URL filters (explicit always wins). */

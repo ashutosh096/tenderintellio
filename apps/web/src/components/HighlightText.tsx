@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
+import { GLUE_WORDS } from "../lib/queryDecomposer";
 import { buildHighlightRegex } from "../lib/search";
 
 /**
  * Safely splits text on whole-word keyword matches and highlights matches
- * without injecting HTML.
+ * without injecting HTML. Grammatical glue words are never highlighted.
  */
 export function HighlightText({
   text,
@@ -25,7 +26,7 @@ export function HighlightText({
   return (
     <>
       {parts.map((part, idx) =>
-        part && testRx.test(part) ? (
+        part && testRx.test(part) && !GLUE_WORDS.has(part.trim().toLowerCase()) ? (
           <mark
             key={idx}
             data-testid="search-highlight"
@@ -59,3 +60,4 @@ export function extractMatchedSnippet(
   const suffix = end < clean.length ? "…" : "";
   return `${prefix}${clean.slice(start, end)}${suffix}`;
 }
+

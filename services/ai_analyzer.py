@@ -20,6 +20,7 @@ from scrapers.briefing import (
     CONSULTANCY_OVERRIDE_RE,
     DEFAULT_PROFILE,
     NOISE_EXCLUSION_RE,
+    _contains_term,
     _parse_inr_threshold,
     classify_ehm_category,
     clean_tender_title,
@@ -522,11 +523,45 @@ def active_llm_provider(root: Path) -> tuple[str, str] | None:
     return None
 
 
+def _apply_eligibility_override(tender: dict[str, Any], tender_id: str, data_dir: Path) -> dict[str, Any]:
+    """Merge per-tender extracted/uploaded NIT eligibility strictly keyed by tender_id."""
+    safe_id = _SAFE_NAME.sub("_", tender_id)
+    ov_path = data_dir / "eligibility-overrides" / f"{safe_id}.json"
+    if ov_path.is_file():
+        try:
+            ov = json.loads(ov_path.read_text("utf-8"))
+            if isinstance(ov, dict) and str(ov.get("tender_id") or "") == tender_id:
+                merged = dict(tender)
+                if isinstance(ov.get("extracted_eligibility"), dict):
+                    merged["extracted_eligibility"] = {
+                        **(merged.get("extracted_eligibility") or {}),
+                        **ov["extracted_eligibility"],
+                    }
+                for fk in ("emd", "value", "fee"):
+                    if ov.get(fk) is not None:
+                        merged[fk] = ov[fk]
+                if isinstance(ov.get("documents"), list) and ov["documents"]:
+                    existing_docs = list(merged.get("documents") or [])
+                    seen_urls = {str(d.get("local_url") or d.get("source_url") or d.get("url") or d.get("title") or "") for d in existing_docs}
+                    for d in ov["documents"]:
+                        key = str(d.get("local_url") or d.get("source_url") or d.get("url") or d.get("title") or "")
+                        if key and key not in seen_urls:
+                            existing_docs.insert(0, d)
+                            seen_urls.add(key)
+                    merged["documents"] = existing_docs
+                if isinstance(ov.get("evidence_chunks"), list) and ov["evidence_chunks"]:
+                    merged["evidence_chunks"] = ov["evidence_chunks"]
+                return merged
+        except Exception:  # noqa: BLE001
+            pass
+    return tender
+
+
 def _load_tender_dict(tender_id: str, data_dir: Path, public_data_dir: Path | None = None) -> dict[str, Any] | None:
     store = TenderStore(data_dir)
     rec = store.existing(tender_id)
     if rec is not None:
-        return {
+        base = {
             "id": rec.canonical_id,
             "title": rec.procurement.title,
             "description": rec.procurement.description,
@@ -555,6 +590,7 @@ def _load_tender_dict(tender_id: str, data_dir: Path, public_data_dir: Path | No
             "documents": [d.model_dump(mode="json") for d in rec.documents],
             "extracted_eligibility": rec.eligibility.model_dump(mode="json"),
         }
+        return _apply_eligibility_override(base, tender_id, data_dir)
 
     # Fallback: read from search-docs.json.gz + detail shard
     for idx_path in (
@@ -577,7 +613,7 @@ def _load_tender_dict(tender_id: str, data_dir: Path, public_data_dir: Path | No
                     if isinstance(shard, dict) and isinstance(shard.get(tender_id), dict):
                         match = {**shard[tender_id], **match}
                         break
-            return match
+            return _apply_eligibility_override(match, tender_id, data_dir)
         except Exception:  # noqa: BLE001
             continue
     return None
@@ -901,8 +937,18 @@ def analyze_offline(
         if len(scope_sentences) >= 2:
             break
 
-    val_str = format_inr_compact(tender.get("value"))
-    emd_str = format_inr_compact(tender.get("emd"))
+    raw_val = tender.get("value")
+    raw_emd = tender.get("emd")
+    est_from_emd = bool(tender.get("value_estimated_from_emd"))
+    if (not isinstance(raw_val, (int, float)) or float(raw_val) <= 0) and isinstance(raw_emd, (int, float)) and float(raw_emd) > 0:
+        raw_val = round(float(raw_emd) * 50.0, 2)
+        est_from_emd = True
+        tender["value"] = raw_val
+        tender["value_estimated_from_emd"] = True
+    val_str = format_inr_compact(raw_val)
+    if est_from_emd and val_str != "Not disclosed":
+        val_str = f"~{val_str} (Est. from EMD)"
+    emd_str = format_inr_compact(raw_emd)
     fee_str = format_inr_compact(tender.get("fee"))
     closing_str = _format_ist_datetime(tender.get("closing_at"))
 
@@ -1265,29 +1311,25 @@ def compute_deep_fit_score(
 
     vk = profile.get("verticals_and_keywords") or {}
     enabled_verticals = [str(v) for v in (vk.get("verticals") or [])]
-    profile_terms = list(
-        dict.fromkeys(
-            [
-                str(t).strip()
-                for t in (
-                    list(vk.get("keywords") or [])
-                    + list(profile.get("pastProjectKeywords") or [])
-                    + list(profile.get("industries") or [])
-                    + list(profile.get("productCategories") or [])
-                    + list(profile.get("services") or [])
-                )
-                if str(t).strip()
-            ]
+    explicit_kw = [
+        str(t).strip()
+        for t in (list(vk.get("keywords") or []) + list(profile.get("pastProjectKeywords") or []))
+        if str(t).strip()
+    ]
+    generic_industry_skip = {"water", "urban", "services", "monitoring", "study", "analytical", "consultancy"}
+    extra_terms = [
+        str(t).strip()
+        for t in (
+            list(profile.get("industries") or [])
+            + list(profile.get("productCategories") or [])
+            + list(profile.get("services") or [])
         )
-    )
+        if str(t).strip() and (not explicit_kw or str(t).strip().lower() not in generic_industry_skip)
+    ]
+    profile_terms = list(dict.fromkeys([*explicit_kw, *extra_terms]))
 
     def _has_term(term: str, haystack_text: str = scope_haystack) -> bool:
-        t = term.lower().strip()
-        if not t:
-            return False
-        if " " not in t and len(t) <= 3:
-            return bool(re.search(rf"(?:^|[^a-z0-9]){re.escape(t)}(?:[^a-z0-9]|$)", haystack_text))
-        return t in haystack_text
+        return _contains_term(haystack_text, term)
 
     title_scope_text = " ".join((title, category, description))
     profile_domain_text = " ".join(
@@ -1557,12 +1599,30 @@ def compute_deep_fit_score(
         comp_detail += " · Solo bidder fits Not Allowed JV clause"
 
     # Pillar 5: Geography & Ticket Size Fit (max 10 pts)
-    locs_lower = [str(l).strip().lower() for l in (profile.get("preferred_locations") or [])]
+    state_aliases = {
+        "orissa": "odisha",
+        "uttaranchal": "uttarakhand",
+        "pondicherry": "puducherry",
+        "bangalore": "bengaluru",
+        "gurgaon": "gurugram",
+        "bombay": "mumbai",
+        "madras": "chennai",
+        "calcutta": "kolkata",
+        "j&k": "jammu and kashmir",
+        "jammu & kashmir": "jammu and kashmir",
+        "new delhi": "delhi",
+    }
+
+    def _canon_loc(v: str) -> str:
+        c = re.sub(r"\s+", " ", v.replace("&", " and ").strip().lower())
+        return state_aliases.get(c, state_aliases.get(v.strip().lower(), c))
+
+    locs_lower = [_canon_loc(str(l)) for l in (profile.get("preferred_locations") or []) if str(l).strip()]
     pan_india = not locs_lower or any(l in {"pan-india", "pan india", "all india"} for l in locs_lower)
-    tender_state = str(tender.get("state") or "").strip().lower()
+    tender_state = _canon_loc(str(tender.get("state") or ""))
     src = str(tender.get("source") or "").lower()
     central_src = src in {"gem_browser", "central_browser", "defproc_browser", "niua_tenders", "nhai_tenders", "nhpc_tenders", "bee_browser", "niti_browser", "ndma_browser", "cgwb_browser"}
-    geo_match = pan_india or (tender_state and tender_state in locs_lower) or (central_src and "central ministries" in locs_lower)
+    geo_match = pan_india or (bool(tender_state) and tender_state in locs_lower) or (central_src and "central ministries" in locs_lower)
     geo_pts = 5 if geo_match else 2
 
     val = tender.get("value")
@@ -1596,6 +1656,9 @@ def compute_deep_fit_score(
         total_score = min(39, max(0, raw_score - 45))
     elif noise_excluded:
         total_score = min(44, max(0, raw_score - 40))
+    elif not matched_keywords:
+        total_score = min(45, max(0, raw_score))
+        gaps.append("No direct profile phrase or domain-synonym match found (capped at 45% LOW_FIT).")
     else:
         total_score = min(100, max(0, raw_score))
 
@@ -2079,3 +2142,235 @@ def fetch_or_load_tender_pdf(
     }
     save_pdf_cache(cache_path, cache)
     return raw, fname
+
+
+def _normalize_inr_string(raw: str | None, fallback_amount: float | int | None = None) -> str:
+    """Normalize currency expressions ('50 Lakhs', '50,00,000', '0.5 Cr') into clean formatted text."""
+    if fallback_amount is not None:
+        return format_inr_compact(fallback_amount)
+    if raw:
+        parsed = _parse_inr_threshold(raw)
+        if parsed is not None and parsed > 0:
+            return format_inr_compact(parsed)
+    return "Refer NIT Document"
+
+
+def get_tender_eligibility(
+    tender_id: str,
+    *,
+    root: Path | None = None,
+    data_dir: Path | None = None,
+    index_store: Any | None = None,
+) -> dict[str, Any]:
+    """Return isolated per-tender eligibility metadata, currency normalization, and badges keyed strictly by tender_id."""
+    base_root = root or Path(os.environ.get("OPEN_TENDER_ROOT", Path(__file__).resolve().parent.parent))
+    d_dir = data_dir or (base_root / "data")
+    pub_dir = base_root / "apps" / "web" / "public" / "data"
+    pdfs_dir = pub_dir / "pdfs"
+
+    tender = _load_tender_dict(tender_id, d_dir, pub_dir)
+    sql_pdf_txt = ""
+    if index_store is not None and hasattr(index_store, "get_tender_row"):
+        row_pair = index_store.get_tender_row(tender_id)
+        if row_pair is not None:
+            sql_raw, sql_pdf_txt = row_pair
+            if tender is None:
+                tender = _apply_eligibility_override(sql_raw, tender_id, d_dir)
+
+    if tender is None:
+        raise FileNotFoundError(f"Tender not found: {tender_id}")
+
+    chunks = _load_chunks(tender_id, tender, d_dir, pdfs_dir, pub_dir)
+    if not chunks and sql_pdf_txt.strip():
+        chunks = [{"doc": "Indexed NIT PDF", "page": 1, "heading": "NIT", "text": sql_pdf_txt}]
+
+    profile = load_ehm_profile(d_dir)
+    analysis = analyze_offline(tender, chunks, profile)
+    elig = tender.get("extracted_eligibility") or {}
+    full_txt = "\n".join(str(ch.get("text") or "") for ch in chunks)
+    msme_hit = _MSME_EXEMPT_PAT.search(f"{elig.get('prequalification_text') or ''} {full_txt}")
+
+    raw_turn = str(elig.get("turnover_requirement_text") or "").strip()
+    if not raw_turn and full_txt:
+        m_turn = re.search(r"([^\n.]{0,100}(?:average\s+)?annual\s+turnover[^\n.]{0,140})", full_txt, re.I)
+        if m_turn:
+            raw_turn = _clean_quote(m_turn.group(1), 280)
+
+    raw_exp = str(elig.get("experience_requirement_text") or "").strip()
+    if not raw_exp and full_txt:
+        m_exp = re.search(r"([^\n.]{0,100}(?:\d+\s*\+?\s*years?\s+(?:of\s+)?experience|similar\s+(?:nature\s+of\s+)?works?)[^\n.]{0,160})", full_txt, re.I)
+        if m_exp:
+            raw_exp = _clean_quote(m_exp.group(1), 280)
+
+    turnover_amt = _parse_inr_threshold(raw_turn) if raw_turn else None
+    turnover_label = _normalize_inr_string(raw_turn, turnover_amt) if turnover_amt else ("Refer NIT Document" if not raw_turn else raw_turn)
+    raw_val = tender.get("value")
+    raw_emd = tender.get("emd")
+    est_from_emd = bool(tender.get("value_estimated_from_emd"))
+    if (not isinstance(raw_val, (int, float)) or float(raw_val) <= 0) and isinstance(raw_emd, (int, float)) and float(raw_emd) > 0:
+        raw_val = round(float(raw_emd) * 50.0, 2)
+        est_from_emd = True
+        tender["value"] = raw_val
+        tender["value_estimated_from_emd"] = True
+    emd_label = _normalize_inr_string(full_txt, raw_emd)
+    val_label = _normalize_inr_string(full_txt, raw_val)
+    if est_from_emd and val_label and val_label != "Refer NIT Document" and not val_label.startswith("~"):
+        val_label = f"~{val_label} (Est. from EMD)"
+
+    qualifications: list[dict[str, Any]] = []
+    seen_q: set[str] = set()
+    qual_re = re.compile(r"\b(?:eligib|qualif|turnover|experience|bidder\s+(?:must|shall)|msme|startup|iso\s*\d+|joint\s+venture|consortium)\b", re.I)
+    for ch in chunks:
+        txt = str(ch.get("text") or "")
+        for sent in _SENT_SPLIT.split(txt):
+            cleaned = _clean_quote(sent, 360)
+            if len(cleaned) >= 24 and qual_re.search(cleaned) and cleaned.lower() not in seen_q:
+                seen_q.add(cleaned.lower())
+                qualifications.append({"text": cleaned, "page": ch.get("page"), "doc": ch.get("doc") or "NIT PDF"})
+                if len(qualifications) >= 8:
+                    break
+        if len(qualifications) >= 8:
+            break
+
+    msme_flag = bool(msme_hit or re.search(r"\b(?:msme|mse|udyam)\b", str(elig.get("prequalification_text") or ""), re.I))
+    startup_flag = bool(re.search(r"\b(?:startup|dpiit)\b", f"{elig.get('prequalification_text') or ''} {full_txt}", re.I))
+
+    return {
+        "tender_id": tender_id,
+        "estimated_value": val_label,
+        "estimated_value_amount": tender.get("value"),
+        "emd": emd_label,
+        "emd_amount": tender.get("emd"),
+        "turnover": raw_turn or "Refer NIT Document",
+        "turnover_normalized": turnover_label,
+        "turnover_amount": turnover_amt,
+        "experience": raw_exp or "Refer NIT Document",
+        "msme_flag": msme_flag,
+        "startup_flag": startup_flag,
+        "msme_summary": _clean_quote(msme_hit.group(1), 240) if msme_hit else (str(elig.get("prequalification_text") or "").strip() or None),
+        "jv_consortium": analysis.jv_consortium.model_dump(mode="json"),
+        "qualifications": qualifications,
+        "chunks_count": len(chunks),
+        "extracted_eligibility": {
+            "turnover_requirement_text": raw_turn or None,
+            "experience_requirement_text": raw_exp or None,
+            "prequalification_text": elig.get("prequalification_text"),
+        },
+        "documents": list(tender.get("documents") or []),
+        "evidence_chunks": chunks[:24],
+    }
+
+
+def extract_and_save_uploaded_nit_pdf(
+    tender_id: str,
+    pdf_bytes: bytes,
+    filename: str = "uploaded-nit.pdf",
+    *,
+    root: Path | None = None,
+    data_dir: Path | None = None,
+    index_store: Any | None = None,
+) -> dict[str, Any]:
+    """Extract text & eligibility criteria from a user-uploaded NIT PDF and save strictly onto tender_id."""
+    if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF"):
+        raise ValueError("Uploaded file is not a valid PDF document.")
+    if len(pdf_bytes) > MAX_PDF_BYTES:
+        raise ValueError("Uploaded PDF exceeds the 15 MB size limit.")
+
+    base_root = root or Path(os.environ.get("OPEN_TENDER_ROOT", Path(__file__).resolve().parent.parent))
+    d_dir = data_dir or (base_root / "data")
+    pub_dir = base_root / "apps" / "web" / "public" / "data"
+    pdfs_dir = pub_dir / "pdfs"
+
+    tender = _load_tender_dict(tender_id, d_dir, pub_dir)
+    if tender is None:
+        raise FileNotFoundError(f"Tender not found: {tender_id}")
+
+    safe_id = _SAFE_NAME.sub("_", tender_id)
+    raw_name = Path(filename or "uploaded-nit.pdf").name
+    clean_name = _SAFE_NAME.sub("_", raw_name).strip("_") or "uploaded-nit.pdf"
+    if not clean_name.lower().endswith(".pdf"):
+        clean_name = f"{clean_name.rsplit('.', 1)[0]}.pdf"
+
+    target_dir = pdfs_dir / safe_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_pdf = target_dir / clean_name
+    target_pdf.write_bytes(pdf_bytes)
+
+    pages = extract_pdf_pages(pdf_bytes, doc_name=clean_name)
+    if not pages:
+        raise ValueError("Could not extract readable text from uploaded PDF (may be an un-OCR'd scanned image).")
+
+    save_extracted_pages(d_dir, tender_id, pages)
+    chunks = chunk_extracted_text(pages)
+
+    for chunk_target in (
+        d_dir / "indexes" / "chunks" / f"{tender_id}.json.gz",
+        pub_dir / "index" / "chunks" / f"{tender_id}.json.gz",
+    ):
+        chunk_target.parent.mkdir(parents=True, exist_ok=True)
+        chunk_target.write_bytes(gzip.compress(json.dumps(chunks, ensure_ascii=False).encode("utf-8")))
+
+    full_text = "\n".join(p["text"] for p in pages)
+    head_text = "\n".join(p["text"] for p in pages[:2])
+    criteria = extract_criteria_from_text(full_text, head_text=head_text)
+
+    local_url = f"/data/pdfs/{safe_id}/{clean_name}"
+    uploaded_doc_entry = {
+        "title": clean_name,
+        "type": "nit",
+        "source_url": local_url,
+        "local_url": local_url,
+        "category": classify_document_category(clean_name, "nit", local_url),
+        "file_size": len(pdf_bytes),
+    }
+
+    extracted_elig = {
+        "turnover_requirement_text": criteria.get("turnover_requirement_text"),
+        "experience_requirement_text": criteria.get("experience_requirement_text"),
+        "prequalification_text": criteria.get("prequalification_text"),
+    }
+    ov_payload = {
+        "tender_id": tender_id,
+        "filename": clean_name,
+        "updated_at": datetime.now(IST).isoformat(),
+        "emd": criteria.get("emd_amount"),
+        "value": criteria.get("estimated_value"),
+        "fee": criteria.get("tender_fee"),
+        "extracted_eligibility": {k: v for k, v in extracted_elig.items() if v is not None},
+        "documents": [uploaded_doc_entry],
+        "evidence_chunks": chunks[:24],
+    }
+
+    ov_path = d_dir / "eligibility-overrides" / f"{safe_id}.json"
+    ov_path.parent.mkdir(parents=True, exist_ok=True)
+    ov_path.write_text(json.dumps(ov_payload, indent=2, ensure_ascii=False), "utf-8")
+
+    # Update TenderStore if present in data/hot/
+    store = TenderStore(d_dir)
+    rec = store.existing(tender_id)
+    if rec is not None:
+        if criteria.get("emd_amount") is not None and rec.financial.emd_amount is None:
+            rec.financial.emd_amount = float(criteria["emd_amount"])
+        if criteria.get("estimated_value") is not None and rec.financial.estimated_value is None:
+            rec.financial.estimated_value = float(criteria["estimated_value"])
+        if criteria.get("turnover_requirement_text"):
+            rec.eligibility.turnover_requirement_text = str(criteria["turnover_requirement_text"])
+        if criteria.get("experience_requirement_text"):
+            rec.eligibility.experience_requirement_text = str(criteria["experience_requirement_text"])
+        if criteria.get("prequalification_text"):
+            rec.eligibility.prequalification_text = str(criteria["prequalification_text"])
+        store.upsert(rec)
+
+    # Clear cached AI analysis for this tender_id only
+    ai_cache = d_dir / "ai-cache" / f"{tender_id}.json"
+    if ai_cache.exists():
+        ai_cache.unlink(missing_ok=True)
+
+    if index_store is not None and hasattr(index_store, "invalidate_cache"):
+        index_store.invalidate_cache()
+
+    res = get_tender_eligibility(tender_id, root=base_root, data_dir=d_dir, index_store=index_store)
+    res["ok"] = True
+    res["uploaded_filename"] = clean_name
+    res["pages_extracted"] = len(pages)
+    return res

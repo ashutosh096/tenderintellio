@@ -12,6 +12,7 @@ sources:
     base_url: https://eprocure.gov.in
     region: All states (CPPP state tenders)
     status: EXPERIMENTAL
+    policy_notes: "Live-tested 2026-12: HTTP 404 on /cppp/statetendersclosingbydays/byday/...; kept EXPERIMENTAL."
     enabled: true
     crawl_delay: 4.5
     days_ahead: 45            # closing days today+1 .. today+days_ahead

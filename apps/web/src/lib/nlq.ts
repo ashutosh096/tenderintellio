@@ -8,6 +8,8 @@
  * digits) survives verbatim into `keywords`.
  */
 
+import { canonicalizeIndianLocation } from "./queryDecomposer";
+
 export interface ParsedQuery {
   keywords: string;
   state?: string;
@@ -57,9 +59,9 @@ const SOURCES: [RegExp, string][] = [
   [/(^|\s)ireps(?=\s|$)/i, "ireps_works"],
 ];
 
-/** Canonical comparison key so "J&K", "Jammu and Kashmir" and case variants agree. */
+/** Canonical comparison key so "J&K", "Orissa"/"Odisha", "Bangalore"/"Bengaluru" agree. */
 export function stateKey(s: string | null | undefined): string {
-  return (s ?? "").toLowerCase().replace(/&/g, " and ").replace(/\s+/g, " ").trim();
+  return canonicalizeIndianLocation(s);
 }
 
 /** Remove a consumed span so it cannot leak into the keyword stream. */

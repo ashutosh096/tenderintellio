@@ -57,6 +57,14 @@ class GemAdapter:
         self.max_pages = int(env_pages or opts.get("max_pages", 50))
         # newest-first so a capped daily run always picks up freshly published bids
         self.sort = str(opts.get("sort", "Bid-Start-Date-Latest"))
+        self.filter_relevant = bool(opts.get("filter_relevant", True))
+        raw_types = opts.get("by_types")
+        self.by_types: list[str] = (
+            [str(t).strip() for t in raw_types if str(t).strip()]
+            if isinstance(raw_types, (list, tuple)) and raw_types
+            else ["all"]
+        )
+        self._current_by_type = self.by_types[0]
         self.page_size = 10  # server-side fixed
         self.meta = AdapterMeta(
             source_code=cfg.id,
@@ -95,27 +103,39 @@ class GemAdapter:
         if token is None:
             return outcome
         seen_ids: set[str] = set()
+        seen_raw_ids: set[str] = set()
         total: int | None = None
-        for page in range(1, self.max_pages + 1):
-            docs, found, err = self._fetch_page(page, token, outcome)
-            if err or not docs:
-                break
-            total = found if found is not None else total
-            new = 0
-            for doc in docs:
-                tender = self._doc_to_tender(doc)
-                if tender and tender.identity.source_tender_id not in seen_ids:
-                    seen_ids.add(tender.identity.source_tender_id)
-                    outcome.tenders.append(tender)
-                    new += 1
-            if new == 0:  # pagination stopped advancing
-                outcome.notes.append(f"page {page}: no new bids; stopping")
-                break
-            if len(docs) < self.page_size or (total is not None and page * self.page_size >= total):
-                break  # last page
+        types_to_run = self.by_types or ["all"]
+        for by_type in types_to_run:
+            self._current_by_type = by_type
+            for page in range(1, self.max_pages + 1):
+                docs, found, err = self._fetch_page(page, token, outcome)
+                if err or not docs:
+                    break
+                total = found if found is not None else total
+                new = 0
+                raw_new = 0
+                for doc in docs:
+                    u = _unwrap_solr(doc)
+                    raw_sid = str(u.get("b_bid_number") or (f"bid:{u.get('b_id')}" if u.get("b_id") else ""))
+                    if raw_sid and raw_sid not in seen_raw_ids:
+                        seen_raw_ids.add(raw_sid)
+                        raw_new += 1
+                    if self.filter_relevant and not is_allowed_gem_doc(doc):
+                        continue
+                    tender = self._doc_to_tender(doc)
+                    if tender and tender.identity.source_tender_id not in seen_ids:
+                        seen_ids.add(tender.identity.source_tender_id)
+                        outcome.tenders.append(tender)
+                        new += 1
+                if raw_new == 0 and new == 0:  # pagination stopped advancing
+                    outcome.notes.append(f"page {page}: no new bids; stopping")
+                    break
+                if len(docs) < self.page_size or (total is not None and page * self.page_size >= total):
+                    break  # last page
         outcome.notes.append(
             f"gem: {len(outcome.tenders)} bids fetched (ongoing total reported: {total}, "
-            f"cap {self.max_pages} pages, sort {self.sort})"
+            f"types {','.join(types_to_run)}, cap {self.max_pages} pages, sort {self.sort})"
         )
         return outcome
 
@@ -180,7 +200,7 @@ class GemAdapter:
                 "param": {"searchBid": "", "searchType": "fullText"},
                 "filter": {
                     "bidStatusType": "ongoing_bids",
-                    "byType": "all",
+                    "byType": getattr(self, "_current_by_type", "all"),
                     "highBidValue": "",
                     "byEndDate": {"from": "", "to": ""},
                     "sort": self.sort,
@@ -327,6 +347,27 @@ def _to_int(value) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def is_allowed_gem_doc(raw_doc: dict) -> bool:
+    """Keep Service Bid/RAs, Service Bunch Bids/RAs, BOQ Bids, and Product Custom Bid/RAs.
+
+    Skips standard pre-defined commodity Product Bid/RAs and Rate Contract Bids.
+    """
+    doc = _unwrap_solr(raw_doc)
+    if _to_int(doc.get("is_rc_bid")) == 1:
+        return False
+    b_type = _to_int(doc.get("b_type"))
+    cat_id = str(doc.get("b_cat_id") or "").lower()
+    is_service = b_type == 1 or cat_id.startswith("services")
+    is_boq = _to_int(doc.get("b_is_boq")) == 1 or "boq" in cat_id
+    is_custom = _to_int(doc.get("b_is_custom_item")) == 1 or "custom" in cat_id
+    if is_service or is_boq or is_custom:
+        return True
+    if b_type == 0:
+        return False
+    # Minimal mock dicts without b_type / cat_id remain allowed unless explicitly marked commodity/RC.
+    return True
 
 
 def _description(doc: dict) -> str | None:

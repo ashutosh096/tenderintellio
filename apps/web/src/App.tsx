@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { TenderDoc } from "./lib/types";
 import { loadDataset } from "./lib/data";
+import { extractLongChips, normalizeQueryText } from "./lib/queryDecomposer";
 import { buildIndexAsync, type TenderIndex } from "./lib/search";
 import { initWorkspace, updateWorkspace, useWorkspace } from "./lib/store";
 import { lockWorkspace, useAuth } from "./lib/auth";
@@ -32,6 +33,7 @@ interface Ctx {
   error: string | null;
   fixture: boolean;
   generatedAt: string | null;
+  upsertLiveDoc: (doc: TenderDoc) => void;
 }
 const DataContext = createContext<Ctx>({
   docs: [],
@@ -41,6 +43,7 @@ const DataContext = createContext<Ctx>({
   error: null,
   fixture: false,
   generatedAt: null,
+  upsertLiveDoc: () => {},
 });
 export const useData = () => useContext(DataContext);
 
@@ -125,9 +128,13 @@ export default function App() {
     };
   }, [docs]);
 
+  const upsertLiveDoc = (doc: TenderDoc) => {
+    setDocs((prev) => [doc, ...prev.filter((d) => d.id !== doc.id)]);
+  };
+
   const ctx = useMemo<Ctx>(() => {
     const byId = new Map(docs.map((d) => [d.id, d]));
-    return { docs, index, byId, loading, error, fixture, generatedAt };
+    return { docs, index, byId, loading, error, fixture, generatedAt, upsertLiveDoc };
   }, [docs, index, loading, error, fixture, generatedAt]);
 
   // keyboard shortcuts (spec #53/#54)
@@ -289,7 +296,13 @@ function Brand() {
 }
 
 function parseChipEntries(raw: string): string[] {
-  return raw
+  const norm = normalizeQueryText(raw);
+  if (!norm) return [];
+  const words = norm.split(/\s+/).filter(Boolean);
+  if (words.length >= 5 && !/[,;]/.test(norm)) {
+    return extractLongChips(norm).map((c) => c.label);
+  }
+  return norm
     .split(/[,;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -301,6 +314,7 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
   const navigate = useNavigate();
   const urlQ = sp.get("q") ?? "";
   const [text, setText] = useState(urlQ);
+  const [wasLongDecomposed, setWasLongDecomposed] = useState(false);
 
   const chips = useMemo(
     () =>
@@ -319,7 +333,8 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
 
   useEffect(() => {
     setText(urlQ);
-  }, [urlQ, loc.pathname]);
+    if (chips.length === 0) setWasLongDecomposed(false);
+  }, [urlQ, loc.pathname, chips.length]);
 
   const isFilterableRoute =
     loc.pathname === "/discover" ||
@@ -331,6 +346,7 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
     next.delete("q");
     next.delete("kw");
     next.delete("op");
+    next.delete("page");
     if (nextChips.length > 0) next.set("kw", nextChips.join(","));
     if (nextQ.trim()) next.set("q", nextQ.trim());
     if (nextOp === "OR") next.set("op", "or");
@@ -343,6 +359,8 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
   };
 
   const addKeywordChips = (rawInput: string) => {
+    const words = normalizeQueryText(rawInput).split(/\s+/).filter(Boolean);
+    const isLong = words.length >= 5 && !/[,;]/.test(rawInput);
     const incoming = parseChipEntries(rawInput);
     if (incoming.length === 0) return;
     const seen = new Set(chips.map((c) => c.toLowerCase()));
@@ -354,15 +372,37 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
       }
     }
     setText("");
+    if (isLong) setWasLongDecomposed(true);
     commitKeywordUrl(nextChips, "", matchOp);
   };
 
+  const previewChips = useMemo(() => {
+    if (chips.length > 0) return [];
+    const words = normalizeQueryText(text).split(/\s+/).filter(Boolean);
+    if (words.length < 5) return [];
+    return extractLongChips(text).map((c) => c.label);
+  }, [chips.length, text]);
+
   const removeChip = (chipToRemove: string) => {
+    if (chips.length === 0 && previewChips.length > 0) {
+      const nextChips = previewChips.filter((c) => c.toLowerCase() !== chipToRemove.toLowerCase());
+      setText("");
+      setWasLongDecomposed(nextChips.length > 0);
+      commitKeywordUrl(nextChips, "", matchOp);
+      return;
+    }
     const nextChips = chips.filter((c) => c.toLowerCase() !== chipToRemove.toLowerCase());
+    if (nextChips.length === 0) setWasLongDecomposed(false);
     commitKeywordUrl(nextChips, text, matchOp);
   };
 
   const setOperator = (nextOp: "AND" | "OR") => {
+    if (chips.length === 0 && previewChips.length > 0) {
+      setText("");
+      setWasLongDecomposed(true);
+      commitKeywordUrl(previewChips, "", nextOp);
+      return;
+    }
     commitKeywordUrl(chips, text, nextOp);
   };
 
@@ -373,6 +413,15 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
     if (val.trim()) next.set("q", val);
     else next.delete("q");
     setSp(next, { replace: true });
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text") || "";
+    const words = normalizeQueryText(pasted).split(/\s+/).filter(Boolean);
+    if (words.length >= 5) {
+      e.preventDefault();
+      addKeywordChips(pasted);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -387,7 +436,9 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
     }
   };
 
-  const showChipToolbar = chips.length > 0 || text.trim().length > 0;
+  const visibleChips = chips.length > 0 ? chips : previewChips;
+  const showDecompositionHint = wasLongDecomposed || previewChips.length > 0;
+  const showChipToolbar = visibleChips.length > 0 || text.trim().length > 0;
 
   return (
     <header className="sticky top-0 z-20 border-b border-ink-200 bg-white/90 backdrop-blur">
@@ -404,13 +455,14 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
                 data-testid="global-search-input"
                 value={text}
                 onChange={(e) => handleChange(e.target.value)}
+                onPaste={handlePaste}
                 onKeyDown={(e) => {
                   if (e.key === "Backspace" && !text && chips.length > 0) {
                     e.preventDefault();
                     removeChip(chips[chips.length - 1]);
                   }
                 }}
-                placeholder="Type keyword (e.g. tile) & press Enter or + Add keyword…"
+                placeholder="Type keyword (e.g. tile) or paste full NIT title & press Enter / + Add keyword…"
                 className="input w-full !pl-8 !pr-16"
               />
               <button
@@ -441,73 +493,78 @@ function TopBar({ onOpenPalette, compareCount }: { onOpenPalette: () => void; co
         </div>
 
         {showChipToolbar && (
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs"
-            data-testid="keyword-chips-bar"
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              {chips.map((chip) => (
-                <span
-                  key={chip}
-                  data-testid="search-keyword-chip"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-medium text-blue-800"
-                >
-                  <span>{chip}</span>
+          <div className="space-y-1.5 pt-0.5 text-xs" data-testid="keyword-chips-bar">
+            {showDecompositionHint && (
+              <p className="text-[11px] font-medium text-slate-500" data-testid="long-query-decomposed-hint">
+                Broken down into key phrases — click × to remove or switch Match All / Match Any
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {visibleChips.map((chip) => (
+                  <span
+                    key={chip}
+                    data-testid="search-keyword-chip"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-medium text-blue-800"
+                  >
+                    <span>{chip}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeChip(chip)}
+                      aria-label={`Remove keyword ${chip}`}
+                      className="rounded-full px-1 text-blue-600 hover:bg-blue-100 hover:text-blue-950"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {visibleChips.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => removeChip(chip)}
-                    aria-label={`Remove keyword ${chip}`}
-                    className="rounded-full px-1 text-blue-600 hover:bg-blue-100 hover:text-blue-950"
+                    onClick={() => {
+                      setText("");
+                      setWasLongDecomposed(false);
+                      commitKeywordUrl([], "", "AND");
+                    }}
+                    className="px-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
                   >
-                    ×
+                    Clear keywords
                   </button>
-                </span>
-              ))}
-              {chips.length > 0 && (
+                )}
+              </div>
+
+              <div
+                className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5"
+                role="group"
+                aria-label="Keyword match operator"
+              >
                 <button
                   type="button"
-                  onClick={() => {
-                    setText("");
-                    commitKeywordUrl([], "", "AND");
-                  }}
-                  className="px-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                  data-testid="match-mode-and"
+                  onClick={() => setOperator("AND")}
+                  aria-pressed={matchOp === "AND"}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                    matchOp === "AND"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
                 >
-                  Clear keywords
+                  Match All (AND)
                 </button>
-              )}
-            </div>
-
-            <div
-              className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5"
-              role="group"
-              aria-label="Keyword match operator"
-            >
-              <button
-                type="button"
-                data-testid="match-mode-and"
-                onClick={() => setOperator("AND")}
-                aria-pressed={matchOp === "AND"}
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
-                  matchOp === "AND"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Match All (AND)
-              </button>
-              <button
-                type="button"
-                data-testid="match-mode-or"
-                onClick={() => setOperator("OR")}
-                aria-pressed={matchOp === "OR"}
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
-                  matchOp === "OR"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Match Any (OR)
-              </button>
+                <button
+                  type="button"
+                  data-testid="match-mode-or"
+                  onClick={() => setOperator("OR")}
+                  aria-pressed={matchOp === "OR"}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                    matchOp === "OR"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Match Any (OR)
+                </button>
+              </div>
             </div>
           </div>
         )}

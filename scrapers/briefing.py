@@ -17,8 +17,9 @@ _SYSTEM_ID_RE = re.compile(r"^(?:\d{4}_[A-Za-z0-9]+_\d+_\d+|GEM/\d{4}/[A-Za-z]+/
 
 NOISE_EXCLUSION_RE = re.compile(
     r"\b(?:sweeper|sanitation\s+service\s*[-–—]?\s*manpower|housekeeping|security\s+guard|"
-    r"goods\s+transport\s+service|lcv\s+truck|vehicle\s+hiring|catering|"
-    r"structure\s+painting|25\s*hp\s+motor(?:\s+repair)?)\b",
+    r"goods\s+transport\s+service|lcv\s+truck|vehicle\s+hiring|catering|canteen(?:\s+services?)?|"
+    r"structure\s+painting|25\s*hp\s+motor(?:\s+repair)?|water\s*proofing|plumbing|"
+    r"carbon\s+brush(?:es)?|carbon\s+paper|activated\s+carbon\s+filter)\b",
     re.I,
 )
 CONSULTANCY_OVERRIDE_RE = re.compile(
@@ -174,7 +175,7 @@ _EHM_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Sustainability & ESG",
         re.compile(
-            r"\b(?:esg|sustainab(?:ility|le)|green\s+audit|carbon|net\s*zero|sdg|energy\s+efficiency|"
+            r"\b(?:esg|sustainab(?:ility|le)|green\s+audit|carbon\s+(?:footprint|credit|audit|accounting|emission|trading|neutral|offset)|low\s+carbon|net\s*zero|sdg|energy\s+efficiency|"
             r"energy\s+conservation|adeetie|solar|renewable|clean\s+energy|ghg|emissions?|decarboni[sz]ation)\b",
             re.I,
         ),
@@ -297,13 +298,37 @@ def _unique_terms(values: list[str] | None) -> list[str]:
     return out
 
 
+_PHRASE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "sewage treatment plant": ("sewage treatment plant", "sewerage treatment plant", "stp"),
+    "effluent treatment plant": ("effluent treatment plant", "etp"),
+    "water treatment plant": ("water treatment plant", "wtp"),
+    "waterbody rejuvenation": ("waterbody rejuvenation", "water body rejuvenation", "lake rejuvenation", "pond restoration", "river rejuvenation"),
+    "waterbody restoration": ("waterbody restoration", "water body restoration", "lake rejuvenation", "pond restoration", "waterbody rejuvenation"),
+    "environmental impact assessment": ("environmental impact assessment", "eia"),
+    "detailed project report": ("detailed project report", "dpr"),
+    "project management consultancy": ("project management consultancy", "project management consultant", "pmc"),
+    "geophysical assessment": ("geophysical assessment", "geophysical survey", "hydrogeological survey", "ert survey"),
+    "biodiversity assessment": ("biodiversity assessment", "bio-diversity assessment", "biodiversity study", "biodiversity survey"),
+    "gis": ("gis", "geographic information system", "geographical information system", "remote sensing"),
+    "gis assessment": ("gis assessment", "gis survey", "gis mapping", "remote sensing"),
+    "smart water management": ("smart water management", "scada water management"),
+}
+
+
 def _contains_term(haystack: str, raw_term: str) -> bool:
+    """Strict whole-word / contiguous-phrase match plus curated domain synonyms."""
     term = _WS.sub(" ", raw_term).strip().lower()
     if not term or not haystack:
         return False
-    if " " not in term and len(term) <= 3:
-        return bool(re.search(rf"(?:^|[^a-z0-9]){re.escape(term)}(?:[^a-z0-9]|$)", haystack))
-    return term in haystack
+    alts = _PHRASE_SYNONYMS.get(term, (term,))
+    for cand in alts:
+        words = [re.escape(w) for w in cand.split() if w]
+        if not words:
+            continue
+        pat = r"\s+".join(words)
+        if re.search(rf"(?<![a-z0-9]){pat}s?(?![a-z0-9])", haystack, re.I):
+            return True
+    return False
 
 
 def _parse_dt(raw: str | None, fallback_tz) -> datetime | None:

@@ -40,6 +40,8 @@ sources:
     crawl_delay: 3.5
     max_pages: 50   # ~500 newest ongoing bids/run (10 per page); env OPENTENDER_GEM_MAX_PAGES overrides
     sort: Bid-Start-Date-Latest
+    by_types: [service, boq, custom]
+    filter_relevant: true
 
   # ---- GePNIC states (verified live) --------------------------------------
   - id: gepnic_rajasthan
@@ -119,6 +121,18 @@ sources:
     harvest: [org_walk]
     max_orgs: 60
     max_detail_per_run: 20
+
+  - id: gepnic_cpwd
+    family: gepnic
+    name: CPWD eTenders (Central Public Works Department)
+    base_url: https://etender.cpwd.gov.in
+    region: Central Government
+    status: EXPERIMENTAL
+    enabled: false
+    crawl_delay: 4.0
+    policy_notes: >
+      Live-tested 2026-12: etender.cpwd.gov.in does not serve /nicgep/app (HTTP 404)
+      and uses a JS-encrypted login.html portal rather than public GePNIC listings.
 
   # ---- Policy-restricted ----------------------------------------------------
   # robots.txt of mahatenders.gov.in disallows ALL crawlers ("Disallow: /").
